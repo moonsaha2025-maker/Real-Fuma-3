@@ -729,7 +729,7 @@ export class PropPhysicsSystem {
             }
           }
 
-          if (hit && speed > 1.6) {
+          if (hit && speed > 0.35) {
             seg.intact = false;
             seg.postInst.setMatrixAt(seg.postIdx, _zeroScaleMat);
             seg.railInst.setMatrixAt(seg.railIdx0, _zeroScaleMat);
@@ -824,6 +824,75 @@ export class PropPhysicsSystem {
             feedback.joltX -= hitDirX * 0.24;
             feedback.joltZ -= hitDirZ * 0.24;
           }
+        }
+      }
+    }
+
+    // 4. Solid Fujimi Harbor Skyscraper Podium Colliders
+    const buildings = world.buildingColliders;
+    for (let b = 0; b < buildings.length; b++) {
+      const bld = buildings[b];
+      if (physics.y > bld.maxY) continue;
+      const cosR = Math.cos(bld.rotY);
+      const sinR = Math.sin(bld.rotY);
+
+      for (let s = 0; s < 3; s++) {
+        const dx = this.sampleX[s] - bld.x;
+        const dz = this.sampleZ[s] - bld.z;
+        // Transform sample point into building local XZ space
+        const lx = dx * cosR - dz * sinR;
+        const lz = dx * sinR + dz * cosR;
+        const clampedX = THREE.MathUtils.clamp(lx, -bld.halfW, bld.halfW);
+        const clampedZ = THREE.MathUtils.clamp(lz, -bld.halfD, bld.halfD);
+        const diffX = lx - clampedX;
+        const diffZ = lz - clampedZ;
+        const distSq = diffX * diffX + diffZ * diffZ;
+        if (distSq < carRadius * carRadius) {
+          let lnx = 0;
+          let lnz = 0;
+          let overlap = 0;
+          if (distSq > 1e-6) {
+            const dist = Math.sqrt(distSq);
+            lnx = diffX / dist;
+            lnz = diffZ / dist;
+            overlap = carRadius - dist;
+          } else {
+            const penX = bld.halfW - Math.abs(lx);
+            const penZ = bld.halfD - Math.abs(lz);
+            if (penX < penZ) {
+              lnx = lx >= 0 ? 1 : -1;
+              overlap = penX + carRadius;
+            } else {
+              lnz = lz >= 0 ? 1 : -1;
+              overlap = penZ + carRadius;
+            }
+          }
+          // Rotate local outward normal back to world space
+          const nx = lnx * cosR + lnz * sinR;
+          const nz = -lnx * sinR + lnz * cosR;
+
+          physics.x += nx * overlap;
+          physics.z += nz * overlap;
+          const vToward = -(physics.vx * nx + physics.vz * nz);
+          if (vToward > 0) {
+            const impact = THREE.MathUtils.clamp(vToward / 22, 0.12, 1.25);
+            const restitution = impact > 0.35 ? 0.3 : 0.18;
+            physics.vx += (1 + restitution) * vToward * nx;
+            physics.vz += (1 + restitution) * vToward * nz;
+            const scrub = THREE.MathUtils.clamp(1 - impact * 0.22, 0.56, 0.96);
+            physics.vx *= scrub;
+            physics.vz *= scrub;
+
+            if (impact > 0.14) {
+              physics.damageLevel = Math.min(1, physics.damageLevel + impact * 0.15);
+              audioEngine.playCollision(impact, 'rail');
+              feedback.cameraShake = Math.max(feedback.cameraShake, Math.min(0.75, impact * 0.65));
+              feedback.crashFlash = Math.max(feedback.crashFlash, Math.min(0.85, impact * 0.75));
+              feedback.joltX -= nx * Math.min(0.45, impact * 0.4);
+              feedback.joltZ -= nz * Math.min(0.45, impact * 0.4);
+            }
+          }
+          break;
         }
       }
     }

@@ -64,6 +64,15 @@ export interface WorldLampPosition {
   broken?: boolean;
 }
 
+export interface BuildingCollider {
+  x: number;
+  z: number;
+  halfW: number;
+  halfD: number;
+  rotY: number;
+  maxY: number;
+}
+
 export interface BuiltWorld {
   worldGroup: THREE.Group;
   asphaltRoadMat: THREE.MeshStandardMaterial;
@@ -72,6 +81,7 @@ export interface BuiltWorld {
   treeColliders: TreeCollider[];
   fenceSegments: BreakableFenceSegment[];
   lampPoles: BreakableLampPole[];
+  buildingColliders: BuildingCollider[];
   triggerTreeImpulse: (
     x: number,
     z: number,
@@ -1247,16 +1257,27 @@ export function buildRealFumaWorld(
   shaftInst.receiveShadow = true;
   crownInst.castShadow = true;
 
+  const buildingColliders: BuildingCollider[] = [];
   const glassTints = [0xcbd5e1, 0x93c5fd, 0x99f6e4, 0xdbeafe, 0xd6d3d1];
   bldgSpecs.forEach((b, idx) => {
     const baseY = Math.max(0, getTerrainHeight(b.x, b.z) - 2);
     const podiumH = Math.min(14, b.h * 0.2);
     const shaftH = b.h - podiumH;
     const crownH = Math.max(6, b.h * 0.14);
+    const rotY = 0.18 * (idx % 3);
+
+    buildingColliders.push({
+      x: b.x,
+      z: b.z,
+      halfW: b.w * 0.56,
+      halfD: b.d * 0.56,
+      rotY,
+      maxY: baseY + b.h,
+    });
 
     dummy.position.set(b.x, baseY + podiumH * 0.5, b.z);
     dummy.scale.set(b.w * 1.12, podiumH, b.d * 1.12);
-    dummy.rotation.set(0, 0.18 * (idx % 3), 0);
+    dummy.rotation.set(0, rotY, 0);
     dummy.updateMatrix();
     podiumInst.setMatrixAt(idx, dummy.matrix);
 
@@ -2207,6 +2228,7 @@ export function buildRealFumaWorld(
     treeColliders,
     fenceSegments,
     lampPoles,
+    buildingColliders,
     triggerTreeImpulse: (x, z, dirX, dirZ, strength) => {
       const slot = treeImpCursor;
       treeImpCursor = (treeImpCursor + 1) % 4;

@@ -8,6 +8,7 @@ import {
   hasSolidBarrierAt,
   projectOntoTrack,
   SEA_LEVEL_Y,
+  WORLD_HALF_SIZE,
 } from '../data/track';
 import {
   CarBaseSpec,
@@ -175,14 +176,14 @@ export function stepVehiclePhysics(
     surface === 'asphalt'
       ? 1.0
       : surface === 'dirt'
-        ? 0.76
+        ? 0.84
         : surface === 'grass'
-          ? 0.74
+          ? 0.82
           : surface === 'sand'
-            ? 0.66
+            ? 0.76
             : surface === 'snow'
-              ? 0.62
-              : 0.55;
+              ? 0.72
+              : 0.64;
   const totalGrip = weatherGrip * surfaceGrip;
 
   const sinH = Math.sin(state.heading);
@@ -404,7 +405,17 @@ export function stepVehiclePhysics(
   // Natural rolling resistance + aerodynamic drag (reduced during nitro boost stream)
   const aeroDragCoeff = state.nitroActive ? 0.0013 : 0.002;
   const aeroDrag = aeroDragCoeff * prevForward * Math.abs(prevForward);
-  const rollDrag = prevForward * (surface === 'asphalt' ? 0.013 : 0.042) * 6.0;
+  const rollCoeff =
+    surface === 'asphalt'
+      ? 0.013
+      : surface === 'dirt'
+        ? 0.021
+        : surface === 'grass'
+          ? 0.023
+          : surface === 'sand' || surface === 'snow'
+            ? 0.028
+            : 0.036;
+  const rollDrag = prevForward * rollCoeff * 6.0;
   forwardAccel -= aeroDrag + rollDrag;
 
   // Drift forward arc drive: spinning rear tires propel car forward along drift arc
@@ -451,21 +462,21 @@ export function stepVehiclePhysics(
   state.x += state.vx * dt;
   state.z += state.vz * dt;
 
-  // Spline-Corridor Containment: Solid Steel Guardrails on bridges/tunnels/alpine/sharp bends,
-  // Open Driveable Coastal Beaches & Countryside Meadows elsewhere!
+  // Bridge/Tunnel Deck Containment + Free Open-World Off-Road Exploration
   const proj = projectOntoTrack(state.x, state.z, state.stationIdx);
   state.stationIdx = proj.stationIdx;
   state.trackProgress = proj.station.s;
 
   const side: -1 | 1 = proj.lateralOffset >= 0 ? 1 : -1;
   const solidBarrier = hasSolidBarrierAt(proj.station, side);
+  const halfRoad = proj.station.roadWidth * 0.5;
   const absLat = Math.abs(proj.lateralOffset);
-  const guardLimit = proj.station.roadWidth * 0.5 - 0.88;
-  const openOuterLimit =
-    proj.station.roadWidth * 0.5 +
-    (proj.station.zoneId === 'sunset_coast' && side === -1 ? 23.5 : 27.5);
+  const guardLimit = halfRoad - 0.88;
+  const nearRoadDeckHeight = Math.abs(state.y - proj.surfaceY) < 4.5;
 
-  if (solidBarrier && absLat > guardLimit) {
+  // Only enforce bridge/tunnel guardrails when the car is actually inside the road corridor,
+  // NEVER snapping/teleporting an already off-road vehicle back onto the asphalt.
+  if (solidBarrier && nearRoadDeckHeight && absLat > guardLimit && absLat < halfRoad + 2.8) {
     const excess = absLat - guardLimit;
     const nx = proj.station.rx * side; // Outward normal toward barrier
     const nz = proj.station.rz * side;
@@ -535,40 +546,77 @@ export function stepVehiclePhysics(
     if (Math.abs(hDiff) < 0.78) {
       state.heading += hDiff * Math.min(1, dt * 3.8);
     }
-  } else if (!solidBarrier && absLat > proj.station.roadWidth * 0.5) {
+  } else if (solidBarrier && nearRoadDeckHeight && absLat >= halfRoad + 2.8 && absLat < halfRoad + 4.4) {
+    // Approaching a tunnel/bridge wall from the outside off-road: gently keep outside instead of warping onto the road
+    const pushOut = halfRoad + 4.4 - absLat;
     const nx = proj.station.rx * side;
     const nz = proj.station.rz * side;
-    if (absLat > openOuterLimit) {
-      const excess = absLat - openOuterLimit;
-      state.x -= nx * excess;
-      state.z -= nz * excess;
-      const vOutward = state.vx * nx + state.vz * nz;
-      if (vOutward > 0) {
-        state.vx -= 1.2 * vOutward * nx;
-        state.vz -= 1.2 * vOutward * nz;
+    state.x += nx * pushOut;
+    state.z += nz * pushOut;
+    const vInward = -(state.vx * nx + state.vz * nz);
+    if (vInward > 0) {
+      state.vx += 1.18 * vInward * nx;
+      state.vz += 1.18 * vInward * nz;
+    }
+  } else if (absLat > halfRoad + 1.2 || !nearRoadDeckHeight) {
+    // Open-world off-road shoreline & steep cliff protection using real local terrain gradient
+    const curTerrainY = getTerrainHeight(state.x, state.z);
+    if (curTerrainY < SEA_LEVEL_Y - 0.15) {
+      const hxPlus = getTerrainHeight(state.x + 2.0, state.z);
+      const hxMinus = getTerrainHeight(state.x - 2.0, state.z);
+      const hzPlus = getTerrainHeight(state.x, state.z + 2.0);
+      const hzMinus = getTerrainHeight(state.x, state.z - 2.0);
+      let gx = hxPlus - hxMinus;
+      let gz = hzPlus - hzMinus;
+      const gLen = Math.hypot(gx, gz);
+      if (gLen > 0.02) {
+        gx /= gLen;
+        gz /= gLen;
+      } else {
+        // Fallback toward island center if deep flat seabed
+        const cLen = Math.max(1, Math.hypot(state.x, state.z));
+        gx = -state.x / cLen;
+        gz = -state.z / cLen;
+      }
+      const depthBelow = Math.min(2.5, SEA_LEVEL_Y - 0.15 - curTerrainY);
+      state.x += gx * Math.max(0.35, depthBelow * 0.85);
+      state.z += gz * Math.max(0.35, depthBelow * 0.85);
+      const vTowardWater = -(state.vx * gx + state.vz * gz);
+      if (vTowardWater > 0) {
+        state.vx += 1.22 * vTowardWater * gx;
+        state.vz += 1.22 * vTowardWater * gz;
       }
     } else {
-      // Soft shoreline & steep embankment protection so car doesn't drive underwater or vertically up cliffs
-      const curTerrainY = getTerrainHeight(state.x, state.z);
-      if (curTerrainY < SEA_LEVEL_Y + 0.12) {
-        state.x -= nx * 0.9;
-        state.z -= nz * 0.9;
-        const vOut = state.vx * nx + state.vz * nz;
-        if (vOut > 0) {
-          state.vx -= 1.25 * vOut * nx;
-          state.vz -= 1.25 * vOut * nz;
-        }
-      } else {
-        const aheadTerrainY = getTerrainHeight(state.x + nx * 1.5, state.z + nz * 1.5);
-        if (aheadTerrainY - curTerrainY > 1.25) {
-          const vOut = state.vx * nx + state.vz * nz;
-          if (vOut > 0) {
-            state.vx -= 1.15 * vOut * nx;
-            state.vz -= 1.15 * vOut * nz;
-          }
+      const spd = Math.hypot(state.vx, state.vz);
+      if (spd > 1.2) {
+        const dirX = state.vx / spd;
+        const dirZ = state.vz / spd;
+        const aheadTerrainY = getTerrainHeight(state.x + dirX * 1.4, state.z + dirZ * 1.4);
+        if (aheadTerrainY - curTerrainY > 2.05) {
+          state.vx *= 0.65;
+          state.vz *= 0.65;
+          state.x -= dirX * 0.35;
+          state.z -= dirZ * 0.35;
         }
       }
     }
+  }
+
+  // Outer Peninsula World Boundary (keep car inside full 1.8km x 1.8km map)
+  const worldLimit = WORLD_HALF_SIZE - 28;
+  if (state.x > worldLimit) {
+    state.x = worldLimit;
+    if (state.vx > 0) state.vx *= -0.35;
+  } else if (state.x < -worldLimit) {
+    state.x = -worldLimit;
+    if (state.vx < 0) state.vx *= -0.35;
+  }
+  if (state.z > worldLimit) {
+    state.z = worldLimit;
+    if (state.vz > 0) state.vz *= -0.35;
+  } else if (state.z < -worldLimit) {
+    state.z = -worldLimit;
+    if (state.vz < 0) state.vz *= -0.35;
   }
 
   // Exact Spline + Graded Terrain Elevation & Banking Alignment

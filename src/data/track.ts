@@ -414,12 +414,10 @@ export function getTerrainHeight(x: number, z: number): number {
   return raw;
 }
 
-export function hasSolidBarrierAt(st: TrackStation, side: -1 | 1): boolean {
-  if (st.isBridge || st.hasTunnel) return true;
-  if (side === -1 && st.zoneId === 'sunset_coast') return false;
-  if (st.zoneId === 'alpine_pass') return true;
-  if (Math.abs(st.curvature) > 0.34) return true;
-  return false;
+export function hasSolidBarrierAt(st: TrackStation, _side: -1 | 1): boolean {
+  // Solid steel barriers only guard elevated bridge decks and enclosed stone tunnels;
+  // all other coastal, canyon, alpine meadow, and harbor verges are open for off-road driving.
+  return st.isBridge || st.hasTunnel;
 }
 
 export function getDriveSurfaceHeight(x: number, z: number, hintIdx?: number): number {
@@ -444,16 +442,21 @@ export function getSurfaceAt(
 ): 'asphalt' | 'dirt' | 'sand' | 'snow' | 'grass' | 'water' {
   const proj = projectOntoTrack(x, z, hintIdx);
   const halfW = proj.station.roadWidth * 0.5;
-  if (Math.abs(proj.lateralOffset) <= halfW + 0.8) {
+  const absLat = Math.abs(proj.lateralOffset);
+  if (absLat <= halfW + 0.85) {
     return 'asphalt';
   }
   const h = getTerrainHeight(x, z);
-  if (h < SEA_LEVEL_Y + 0.15) return 'water';
-  if (h > 52) return 'snow';
-  if (proj.station.zoneId === 'sunset_coast' && proj.lateralOffset < 0 && h < 2.2) {
+  if (h < SEA_LEVEL_Y + 0.1) return 'water';
+  if (h > 48) return 'snow';
+  if (
+    h < 2.4 &&
+    ((proj.station.zoneId === 'sunset_coast' && proj.lateralOffset < 0) ||
+      getLandMask(x, z) < 0.82)
+  ) {
     return 'sand';
   }
-  if (Math.abs(proj.lateralOffset) <= halfW + 4.0) {
+  if (absLat <= halfW + 3.8) {
     return 'dirt';
   }
   return 'grass';

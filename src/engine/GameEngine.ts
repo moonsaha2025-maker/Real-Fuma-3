@@ -173,6 +173,7 @@ const _worldUp = new THREE.Vector3(0, 1, 0);
 const _roadTangent = new THREE.Vector3();
 const _roadRight = new THREE.Vector3();
 const _roadNormal = new THREE.Vector3();
+const _terrainNormal = new THREE.Vector3();
 const _qSurface = new THREE.Quaternion();
 const _qYaw = new THREE.Quaternion();
 const _lightDir = new THREE.Vector3();
@@ -789,7 +790,12 @@ export class GameEngine {
 
   private syncCarPoseToTrack(dt = 0): void {
     if (!this.playerCarRig) return;
-    const st = TRACK_STATIONS[this.physics.stationIdx] ?? TRACK_STATIONS[0];
+    const proj = projectOntoTrack(
+      this.physics.x,
+      this.physics.z,
+      this.physics.stationIdx,
+    );
+    const st = proj.station;
     const bank = this.physics.trackBankRad;
     const cosB = Math.cos(bank);
     const sinB = Math.sin(bank);
@@ -798,6 +804,19 @@ export class GameEngine {
     _roadRight.set(st.rx * cosB, sinB, st.rz * cosB).normalize();
     _roadNormal.crossVectors(_roadRight, _roadTangent).normalize();
     if (_roadNormal.y < 0) _roadNormal.negate();
+
+    const absLat = Math.abs(proj.lateralOffset);
+    const halfW = st.roadWidth * 0.5;
+    if (absLat > halfW + 0.5) {
+      const span = 1.4;
+      const hxPlus = getDriveSurfaceHeight(this.physics.x + span, this.physics.z, proj.stationIdx);
+      const hxMinus = getDriveSurfaceHeight(this.physics.x - span, this.physics.z, proj.stationIdx);
+      const hzPlus = getDriveSurfaceHeight(this.physics.x, this.physics.z + span, proj.stationIdx);
+      const hzMinus = getDriveSurfaceHeight(this.physics.x, this.physics.z - span, proj.stationIdx);
+      _terrainNormal.set(hxMinus - hxPlus, span * 2, hzMinus - hzPlus).normalize();
+      const offBlend = THREE.MathUtils.smoothstep(absLat, halfW + 0.5, halfW + 2.8);
+      _roadNormal.lerp(_terrainNormal, offBlend).normalize();
+    }
 
     _qSurface.setFromUnitVectors(_worldUp, _roadNormal);
     if (dt > 0) {
