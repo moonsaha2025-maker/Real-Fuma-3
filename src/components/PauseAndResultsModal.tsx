@@ -1134,7 +1134,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 <Settings className="w-5 h-5 text-slate-600" />
               </div>
               <p className="text-xs text-slate-600">
-                Graphics Preset · Traffic · Steering · Motion Blur · Audio
+                Graphics Preset · Ray Tracing · Traffic · Steering · Motion Blur · Audio
               </p>
             </button>
 

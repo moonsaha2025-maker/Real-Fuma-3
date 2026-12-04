@@ -34,6 +34,7 @@ const STORAGE_KEY = 'real_fuma_save_v2';
 
 export const DEFAULT_SETTINGS: GameSettings = {
   graphicsPreset: 'HIGH',
+  rayTracing: 'balanced',
   controlScheme:
     typeof window !== 'undefined' &&
     ('ontouchstart' in window || navigator.maxTouchPoints > 0)
@@ -166,7 +167,16 @@ export function normalizeSaveData(
     unlockedRegions:
       parsedRegions.length > 0 ? parsedRegions : base.unlockedRegions,
     stats: { ...base.stats, ...(parsed.stats ?? {}) },
-    settings: { ...base.settings, ...(parsed.settings ?? {}) },
+    settings: {
+      ...base.settings,
+      ...(parsed.settings ?? {}),
+      rayTracing:
+        parsed.settings?.rayTracing === 'off' ||
+        parsed.settings?.rayTracing === 'balanced' ||
+        parsed.settings?.rayTracing === 'ultra'
+          ? parsed.settings.rayTracing
+          : base.settings.rayTracing,
+    },
     leaderboard:
       parsed.leaderboard && parsed.leaderboard.length > 0
         ? parsed.leaderboard

@@ -4,6 +4,7 @@ import {
   ControlScheme,
   GameSettings,
   GraphicsPreset,
+  RayTracingMode,
   TrafficDensity,
   TransmissionMode,
 } from '../types/game';
@@ -83,6 +84,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               Scales resolution DPR, shadow mapping, anti-aliasing, and draw
               distance for mobile battery & thermal efficiency.
             </p>
+
+            <div className="space-y-2 pt-2 border-t border-slate-800">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-display font-bold text-slate-200">
+                  REAL-TIME RAY TRACING
+                </span>
+                <span className="text-[10px] font-display uppercase tracking-wider text-rose-400">
+                  {(settings.rayTracing ?? 'balanced') === 'off'
+                    ? 'DISABLED'
+                    : (settings.rayTracing ?? 'balanced') === 'ultra'
+                      ? 'SSR + GI + 192P PROBE'
+                      : 'SSR + GI + 128P PROBE'}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    ['off', 'OFF'],
+                    ['balanced', 'BALANCED'],
+                    ['ultra', 'ULTRA'],
+                  ] as Array<[RayTracingMode, string]>
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    onClick={() => update({ rayTracing: mode })}
+                    className={`py-2 text-xs font-display font-bold border cursor-pointer ${
+                      (settings.rayTracing ?? 'balanced') === mode
+                        ? 'bg-rose-600 border-rose-500 text-white'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Real-time ray-marched road & ocean reflections, live CubeCamera
+                vehicle paint reflections, and ray-traced contact shadows / GI.
+              </p>
+            </div>
 
             <div className="flex items-center justify-between pt-2 border-t border-slate-800">
               <span className="text-xs font-display text-slate-300">

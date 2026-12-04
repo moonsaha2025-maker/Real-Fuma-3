@@ -42,6 +42,7 @@ import { CarHeadlightTarget, TrafficAndAIManager } from './trafficAndAI';
 import { WeatherEffectsSystem } from './weatherEffects';
 import { buildRealFumaWorld, BuiltWorld } from './worldBuilder';
 import { PropPhysicsSystem } from './propPhysics';
+import { RayTracingPass, RealtimeReflectionProbe } from './rayTracing';
 import { createWindFieldState, updateWindFieldState, WindFieldState } from './wind';
 
 export const SHOWCASE_S = 0.06;
@@ -261,8 +262,11 @@ export class GameEngine {
   private targetTimePreset: TimeOfDay | null = null;
   private pausedTelemetryTimer = 0;
 
-  // Post-Processing Pipeline (Hardware GPU, MEDIUM/HIGH/ULTRA)
+  // Post-Processing Pipeline (Hardware GPU, MEDIUM/HIGH/ULTRA + Real-Time Ray Tracing)
   private composer: EffectComposer | null = null;
+  private rayTracingPass: RayTracingPass | null = null;
+  private rtReflectionProbe: RealtimeReflectionProbe | null = null;
+  private rtProbeForceNext = true;
   private bloomPass: UnrealBloomPass | null = null;
   private speedBlurPass: ShaderPass | null = null;
   private rainLensPass: ShaderPass | null = null;
@@ -659,12 +663,26 @@ export class GameEngine {
     this.showroomTurntable.receiveShadow = true;
     this.scene.add(this.showroomTurntable);
 
-    // High-threshold selective bloom, radial speed blur & lens raindrop refraction composer (Hardware GPU)
+    // Live Real-Time Ray Tracing Reflection Probe (CubeCamera + PMREM)
+    this.rtReflectionProbe = new RealtimeReflectionProbe(
+      this.renderer,
+      this.pmremGenerator,
+    );
+
+    // Depth-backed Post-Processing Composer: Real-Time Ray Tracing, Selective Bloom, Speed Blur & Rain Lens (Hardware GPU)
     if (!this.isSoftwareGl) {
       const w = Math.max(1, container.clientWidth);
       const h = Math.max(1, container.clientHeight);
-      this.composer = new EffectComposer(this.renderer);
+      const composerDepthTex = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
+      const composerRT = new THREE.WebGLRenderTarget(w, h, {
+        type: THREE.HalfFloatType,
+        depthTexture: composerDepthTex,
+      });
+      this.composer = new EffectComposer(this.renderer, composerRT);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.rayTracingPass = new RayTracingPass();
+      this.rayTracingPass.setQuality(settings.rayTracing ?? 'balanced');
+      this.composer.addPass(this.rayTracingPass);
       this.bloomPass = new UnrealBloomPass(
         new THREE.Vector2(w, h),
         0.0,
@@ -854,6 +872,16 @@ export class GameEngine {
       dirtMap: this.textures.carDirtMap,
     });
     this.playerCarRig.setDirt(this.carDirtLevel, -1, 0);
+    const rtMode = this.settings.rayTracing ?? 'balanced';
+    if (carData.customization.paintFinish !== 'matte') {
+      this.playerCarRig.bodyMaterial.envMapIntensity =
+        !this.isSoftwareGl && rtMode === 'ultra'
+          ? 1.88
+          : !this.isSoftwareGl && rtMode === 'balanced'
+            ? 1.62
+            : 1.32;
+    }
+    this.rtProbeForceNext = true;
     this.scene.add(this.playerCarRig.root);
     this.syncCarPoseToTrack();
   }
@@ -863,6 +891,7 @@ export class GameEngine {
     audioEngine.applySettings(settings);
     this.trafficAI.setTrafficDensity(settings.trafficDensity ?? 'normal');
 
+    const rtMode = settings.rayTracing ?? 'balanced';
     let dpr = 1;
     let shadowEnabled = !this.isSoftwareGl;
     let shadowRes = DEFAULT_SHADOW_MAP_RES;
@@ -871,19 +900,20 @@ export class GameEngine {
       const baseDpr = window.devicePixelRatio || 1;
       if (settings.graphicsPreset === 'LOW') {
         dpr = 0.8;
-        shadowEnabled = false;
+        shadowEnabled = rtMode !== 'off';
+        shadowRes = rtMode === 'ultra' ? 1536 : 1024;
         farPlane = 950;
       } else if (settings.graphicsPreset === 'MEDIUM') {
         dpr = Math.min(baseDpr, 1.0);
-        shadowRes = 1024;
+        shadowRes = rtMode === 'ultra' ? 2048 : rtMode === 'balanced' ? 1536 : 1024;
         farPlane = 1250;
       } else if (settings.graphicsPreset === 'HIGH') {
         dpr = Math.min(baseDpr, 1.25);
-        shadowRes = 1536;
+        shadowRes = rtMode === 'ultra' ? 2048 : 1536;
         farPlane = 1550;
       } else {
         dpr = Math.min(baseDpr, 1.6);
-        shadowRes = 2048;
+        shadowRes = rtMode === 'ultra' ? 3072 : 2048;
         farPlane = 1950;
       }
     }
@@ -901,9 +931,26 @@ export class GameEngine {
     this.camera.far = farPlane;
     this.camera.updateProjectionMatrix();
 
+    if (this.rayTracingPass) {
+      this.rayTracingPass.setQuality(this.isSoftwareGl ? 'off' : rtMode);
+    }
+    this.rtReflectionProbe?.setMode(rtMode, this.isSoftwareGl);
+    this.rtProbeForceNext = true;
+    if (rtMode === 'off' && this.dynamicEnvRT) {
+      this.scene.environment = this.dynamicEnvRT.texture;
+    }
+
+    if (this.playerCarRig) {
+      const finish = this.currentCarData?.customization.paintFinish;
+      if (finish !== 'matte') {
+        this.playerCarRig.bodyMaterial.envMapIntensity =
+          rtMode === 'ultra' ? 1.88 : rtMode === 'balanced' ? 1.62 : 1.32;
+      }
+    }
+
     this.usePostProcessing =
       !this.isSoftwareGl &&
-      settings.graphicsPreset !== 'LOW' &&
+      (settings.graphicsPreset !== 'LOW' || rtMode !== 'off') &&
       this.composer !== null;
 
     if (this.composer) {
@@ -1014,13 +1061,15 @@ export class GameEngine {
       50,
     );
     this.dynamicEnvRT = nextRT;
-    this.scene.environment = nextRT.texture;
+    const rtProbeEnv = this.rtReflectionProbe?.getEnvironmentTexture() ?? null;
+    this.scene.environment = rtProbeEnv ?? nextRT.texture;
     if (prevRT) {
       prevRT.dispose();
     }
     this.lastEnvBakePhase = this.cyclePhase;
     this.lastEnvBakeTime = this.elapsedTime;
     this.lastEnvBakeSig = atm.weatherSignature;
+    this.rtProbeForceNext = true;
   }
 
   private applyAtmosphere(dt = 0.016, immediate = false): void {
@@ -1082,7 +1131,15 @@ export class GameEngine {
     this.hemiLight.color.copy(atm.hemiSkyColor);
     this.hemiLight.groundColor.copy(atm.hemiGroundColor);
     this.hemiLight.intensity = atm.hemiIntensity + this.lightningFlash * 0.42;
-    this.scene.environmentIntensity = atm.envIntensity + this.lightningFlash * 0.16;
+    const rtMode = this.settings.rayTracing ?? 'balanced';
+    const rtEnvMult =
+      !this.isSoftwareGl && rtMode === 'ultra'
+        ? 1.24
+        : !this.isSoftwareGl && rtMode === 'balanced'
+          ? 1.14
+          : 1.0;
+    this.scene.environmentIntensity =
+      (atm.envIntensity + this.lightningFlash * 0.16) * rtEnvMult;
     this.renderer.toneMappingExposure = atm.exposure;
 
     this.syncBloomStrength();
@@ -1562,9 +1619,13 @@ export class GameEngine {
       }
       const useComposerNow =
         this.composer !== null &&
-        ((this.usePostProcessing && ((this.bloomPass?.enabled ?? false) || (this.speedBlurPass?.enabled ?? false))) ||
+        ((this.usePostProcessing &&
+          ((this.rayTracingPass?.enabled ?? false) ||
+            (this.bloomPass?.enabled ?? false) ||
+            (this.speedBlurPass?.enabled ?? false))) ||
           (this.photoMode && this.photoBlurEnabled && this.photoBlurIntensity > 0.003));
       if (useComposerNow && this.composer) {
+        this.syncRayTracingPassUniforms();
         this.composer.render();
       } else {
         this.renderer.render(this.scene, this.camera);
@@ -1884,11 +1945,13 @@ export class GameEngine {
         const useComposerNow =
           this.composer !== null &&
           ((this.usePostProcessing &&
-            ((this.bloomPass?.enabled ?? false) ||
+            ((this.rayTracingPass?.enabled ?? false) ||
+              (this.bloomPass?.enabled ?? false) ||
               (this.speedBlurPass?.enabled ?? false) ||
               rainLensActive)) ||
             (this.photoMode && this.photoBlurEnabled && this.photoBlurIntensity > 0.003));
         if (useComposerNow && this.composer) {
+          this.syncRayTracingPassUniforms();
           this.composer.render();
         } else {
           this.renderer.render(this.scene, this.camera);
@@ -2091,6 +2154,34 @@ export class GameEngine {
 
     // Update pooled warm-sodium streetlamp lights near player/showcase at night, fog & storm
     this.updateStreetLampLights(atm.nightFactor);
+
+    // Update real-time CubeCamera ray-traced reflection probe around player vehicle
+    if (
+      this.rtReflectionProbe &&
+      !this.isSoftwareGl &&
+      (this.settings.rayTracing ?? 'balanced') !== 'off' &&
+      this.playerCarRig
+    ) {
+      const rtEnv = this.rtReflectionProbe.update({
+        position: _focusPt.set(this.physics.x, this.physics.y, this.physics.z),
+        scene: this.scene,
+        fallbackSkyEnv: this.dynamicEnvRT?.texture ?? null,
+        sunLight: this.sunLight,
+        hideObjects: [
+          this.playerCarRig.root,
+          this.weatherEffects.group,
+          this.tireSmoke.points,
+          this.crashEffects.group,
+          this.nitroFire.group,
+          this.washPoints,
+        ],
+        force: this.rtProbeForceNext,
+      });
+      this.rtProbeForceNext = false;
+      if (rtEnv) {
+        this.scene.environment = rtEnv;
+      }
+    }
 
     if (this.rainLensPass) {
       this.rainLensPass.uniforms.uTime.value = this.elapsedTime;
@@ -3283,6 +3374,8 @@ export class GameEngine {
     this.atmosphere.dispose();
     this.world.dispose();
     this.textures.dispose();
+    this.rayTracingPass?.dispose();
+    this.rtReflectionProbe?.dispose();
     this.composer?.dispose();
     this.weatherEffects.dispose();
     this.washPoints.geometry.dispose();
@@ -3303,5 +3396,34 @@ export class GameEngine {
     if (this.renderer.domElement.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);
     }
+  }
+
+  private syncRayTracingPassUniforms(): void {
+    if (!this.rayTracingPass || !this.rayTracingPass.enabled) return;
+    this.camera.updateMatrixWorld();
+    const atm = this.atmosphere.state;
+    const isWet =
+      this.weather === 'rain' ||
+      this.weather === 'heavy_rain' ||
+      this.weather === 'thunderstorm';
+    const wetness =
+      this.weather === 'thunderstorm'
+        ? 0.96
+        : this.weather === 'heavy_rain'
+          ? 0.85
+          : isWet
+            ? 0.56
+            : 0.0;
+    this.rayTracingPass.updateUniforms({
+      camera: this.camera,
+      sunDirWorld: atm.keyDirection,
+      sunColor: atm.sunColor,
+      skyHorizonColor: atm.horizonColor,
+      playerCarPos: _focusPt.set(this.physics.x, this.physics.y + 0.6, this.physics.z),
+      sunStrength: atm.sunStrength,
+      nightFactor: atm.nightFactor,
+      wetness,
+      elapsedTime: this.elapsedTime,
+    });
   }
 }

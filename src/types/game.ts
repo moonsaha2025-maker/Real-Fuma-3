@@ -6,6 +6,8 @@ export type PaintFinish = 'gloss' | 'metallic' | 'matte';
 
 export type GraphicsPreset = 'LOW' | 'MEDIUM' | 'HIGH' | 'ULTRA';
 
+export type RayTracingMode = 'off' | 'balanced' | 'ultra';
+
 export type ControlScheme = 'buttons' | 'wheel' | 'tilt' | 'keyboard';
 
 export type TransmissionMode = 'auto' | 'manual';
@@ -165,6 +167,7 @@ export interface RaceEvent {
 
 export interface GameSettings {
   graphicsPreset: GraphicsPreset;
+  rayTracing: RayTracingMode;
   controlScheme: ControlScheme;
   transmission: TransmissionMode;
   abs: boolean;
