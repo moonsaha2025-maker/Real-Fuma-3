@@ -173,10 +173,12 @@ export async function syncPrivateAccountDoc(user: User): Promise<void> {
       typeof existingData.createdAt === 'object' &&
       existingData.createdAt !== null &&
       'toMillis' in existingData.createdAt;
+    const hasValidUid =
+      typeof existingData?.uid === 'string' && existingData.uid === user.uid;
     const isLegacyAccount =
       !exists ||
       !hasValidCreatedAt ||
-      existingData?.uid !== user.uid ||
+      !hasValidUid ||
       Object.keys(existingData ?? {}).some(
         (k) =>
           ![
@@ -362,12 +364,31 @@ function buildCareerSavePayload(
       totalDriftScore: clampBounded(save.stats?.totalDriftScore, 0, 100_000_000, 0),
     },
     recentResults: Array.isArray(save.recentResults)
-      ? stripUndefined(save.recentResults.slice(0, 20))
+      ? stripUndefined(
+          save.recentResults
+            .filter(
+              (item) =>
+                item !== null && typeof item === 'object' && !Array.isArray(item),
+            )
+            .slice(0, 20),
+        )
       : [],
     leaderboard: Array.isArray(save.leaderboard)
-      ? stripUndefined(save.leaderboard.slice(0, 30))
+      ? stripUndefined(
+          save.leaderboard
+            .filter(
+              (item) =>
+                item !== null && typeof item === 'object' && !Array.isArray(item),
+            )
+            .slice(0, 30),
+        )
       : [],
-    settings: stripUndefined(save.settings),
+    settings:
+      save.settings !== null &&
+      typeof save.settings === 'object' &&
+      !Array.isArray(save.settings)
+        ? stripUndefined(save.settings)
+        : ({} as PlayerSaveData['settings']),
     integrityHash: (
       serverIntegrityHash ||
       save.integrityHash ||

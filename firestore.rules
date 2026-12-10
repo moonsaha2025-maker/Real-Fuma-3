@@ -34,7 +34,10 @@ service cloud.firestore {
 
     function isRecentServerTime(ts) {
       return ts is timestamp
-        && (ts == request.time || duration.abs(request.time - ts) <= duration.value(10, 's'));
+        && (
+          ts == request.time
+          || (ts <= request.time + duration.value(10, 's') && ts >= request.time - duration.value(10, 's'))
+        );
     }
 
     function isValidHttpsOrEmptyUrl(url) {
@@ -464,33 +467,46 @@ service cloud.firestore {
         && docId == 'account'
         && isVerifiedOwner(userId)
         && isValidAccount(incoming(), userId)
-        && (!('uid' in existing()) || incoming().uid == existing().uid)
+        && isRecentServerTime(incoming().updatedAt)
         && (
           (
-            (!('createdAt' in existing()) || !(existing().createdAt is timestamp))
-            && isRecentServerTime(incoming().createdAt)
+            'uid' in existing()
+            && existing().uid is string
+            && existing().uid == userId
+            && 'createdAt' in existing()
+            && existing().createdAt is timestamp
+            && incoming().uid == existing().uid
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'email',
+              'displayName',
+              'photoURL',
+              'updatedAt'
+            ])
           )
           || (
-            ('createdAt' in existing())
-            && existing().createdAt is timestamp
-            && incoming().createdAt == existing().createdAt
+            (
+              !('uid' in existing())
+              || !(existing().uid is string)
+              || existing().uid == ''
+              || !('createdAt' in existing())
+              || !(existing().createdAt is timestamp)
+              || !(existing().keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt']))
+            )
+            && (!('uid' in existing()) || !(existing().uid is string) || existing().uid == '' || incoming().uid == existing().uid)
+            && (
+              (
+                (!('createdAt' in existing()) || !(existing().createdAt is timestamp))
+                && isRecentServerTime(incoming().createdAt)
+              )
+              || (
+                'createdAt' in existing()
+                && existing().createdAt is timestamp
+                && incoming().createdAt == existing().createdAt
+              )
+            )
           )
-        )
-        && isRecentServerTime(incoming().updatedAt)
-        && incoming().diff(existing()).changedKeys().hasOnly([
-          'email',
-          'displayName',
-          'photoURL',
-          'updatedAt'
-        ])
-        && incoming().diff(existing()).addedKeys().hasOnly([
-          'uid',
-          'email',
-          'displayName',
-          'photoURL',
-          'createdAt',
-          'updatedAt'
-        ]);
+        );
 
       allow delete: if false;
     }
@@ -514,76 +530,125 @@ service cloud.firestore {
         && saveId == 'career'
         && isVerifiedOwner(userId)
         && isValidCareerSave(incoming(), userId)
-        && (!('uid' in existing()) || incoming().uid == existing().uid)
-        && (
-          (
-            (!('createdAt' in existing()) || !(existing().createdAt is timestamp))
-            && isRecentServerTime(incoming().createdAt)
-          )
-          || (
-            ('createdAt' in existing())
-            && existing().createdAt is timestamp
-            && incoming().createdAt == existing().createdAt
-          )
-        )
         && isRecentServerTime(incoming().updatedAt)
         && isValidCareerDelta()
-        && incoming().diff(existing()).changedKeys().hasOnly([
-          'driverName',
-          'driverAge',
-          'onboarded',
-          'money',
-          'fumaShards',
-          'totalFumaShardsCollected',
-          'totalCashEarned',
-          'bestNoBrakeDriftSec',
-          'bestContinuousPlaySec',
-          'claimedQuests',
-          'dailyLogin',
-          'xp',
-          'reputation',
-          'rank',
-          'activeCarId',
-          'ownedCars',
-          'completedEvents',
-          'unlockedRegions',
-          'achievements',
-          'stats',
-          'recentResults',
-          'leaderboard',
-          'settings',
-          'integrityHash',
-          'updatedAt'
-        ])
-        && incoming().diff(existing()).addedKeys().hasOnly([
-          'uid',
-          'driverName',
-          'driverAge',
-          'onboarded',
-          'money',
-          'fumaShards',
-          'totalFumaShardsCollected',
-          'totalCashEarned',
-          'bestNoBrakeDriftSec',
-          'bestContinuousPlaySec',
-          'claimedQuests',
-          'dailyLogin',
-          'xp',
-          'reputation',
-          'rank',
-          'activeCarId',
-          'ownedCars',
-          'completedEvents',
-          'unlockedRegions',
-          'achievements',
-          'stats',
-          'recentResults',
-          'leaderboard',
-          'settings',
-          'integrityHash',
-          'createdAt',
-          'updatedAt'
-        ]);
+        && (
+          (
+            'uid' in existing()
+            && existing().uid is string
+            && existing().uid == userId
+            && 'createdAt' in existing()
+            && existing().createdAt is timestamp
+            && existing().keys().hasOnly([
+              'uid',
+              'driverName',
+              'driverAge',
+              'onboarded',
+              'money',
+              'fumaShards',
+              'totalFumaShardsCollected',
+              'totalCashEarned',
+              'bestNoBrakeDriftSec',
+              'bestContinuousPlaySec',
+              'claimedQuests',
+              'dailyLogin',
+              'xp',
+              'reputation',
+              'rank',
+              'activeCarId',
+              'ownedCars',
+              'completedEvents',
+              'unlockedRegions',
+              'achievements',
+              'stats',
+              'recentResults',
+              'leaderboard',
+              'settings',
+              'integrityHash',
+              'createdAt',
+              'updatedAt'
+            ])
+            && incoming().uid == existing().uid
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'driverName',
+              'driverAge',
+              'onboarded',
+              'money',
+              'fumaShards',
+              'totalFumaShardsCollected',
+              'totalCashEarned',
+              'bestNoBrakeDriftSec',
+              'bestContinuousPlaySec',
+              'claimedQuests',
+              'dailyLogin',
+              'xp',
+              'reputation',
+              'rank',
+              'activeCarId',
+              'ownedCars',
+              'completedEvents',
+              'unlockedRegions',
+              'achievements',
+              'stats',
+              'recentResults',
+              'leaderboard',
+              'settings',
+              'integrityHash',
+              'updatedAt'
+            ])
+          )
+          || (
+            (
+              !('uid' in existing())
+              || !(existing().uid is string)
+              || existing().uid == ''
+              || !('createdAt' in existing())
+              || !(existing().createdAt is timestamp)
+              || !(existing().keys().hasOnly([
+                'uid',
+                'driverName',
+                'driverAge',
+                'onboarded',
+                'money',
+                'fumaShards',
+                'totalFumaShardsCollected',
+                'totalCashEarned',
+                'bestNoBrakeDriftSec',
+                'bestContinuousPlaySec',
+                'claimedQuests',
+                'dailyLogin',
+                'xp',
+                'reputation',
+                'rank',
+                'activeCarId',
+                'ownedCars',
+                'completedEvents',
+                'unlockedRegions',
+                'achievements',
+                'stats',
+                'recentResults',
+                'leaderboard',
+                'settings',
+                'integrityHash',
+                'createdAt',
+                'updatedAt'
+              ]))
+            )
+            && (!('uid' in existing()) || !(existing().uid is string) || existing().uid == '' || incoming().uid == existing().uid)
+            && (
+              (
+                (!('createdAt' in existing()) || !(existing().createdAt is timestamp))
+                && isRecentServerTime(incoming().createdAt)
+              )
+              || (
+                'createdAt' in existing()
+                && existing().createdAt is timestamp
+                && incoming().createdAt == existing().createdAt
+              )
+            )
+          )
+        );
 
       allow delete: if isValidId(userId)
         && saveId == 'career'
