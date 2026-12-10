@@ -18,6 +18,12 @@ import {
 } from '../data/quests';
 import { ACHIEVEMENTS_LIST, DEFAULT_LEADERBOARD, REGIONS } from '../data/world';
 import {
+  computeSaveIntegrityDigest,
+  sanitizeCleanText,
+  sealLocalSaveEnvelope,
+  unsealLocalSaveEnvelope,
+} from '../engine/antiCheat';
+import {
   CarCustomization,
   CarUpgrades,
   CareerRankId,
@@ -31,6 +37,13 @@ import {
 } from '../types/game';
 
 const STORAGE_KEY = 'real_fuma_save_v2';
+let localSaveTamperFlag = false;
+
+export function consumeLocalSaveTamperFlag(): boolean {
+  const val = localSaveTamperFlag;
+  localSaveTamperFlag = false;
+  return val;
+}
 
 export const DEFAULT_SETTINGS: GameSettings = {
   graphicsPreset: 'HIGH',
@@ -104,6 +117,31 @@ function createInitialSaveData(): PlayerSaveData {
   };
 }
 
+function boundNumber(
+  n: unknown,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function clampUpgradeTier(n: unknown): number {
+  return Math.round(boundNumber(n, 0, 3, 0));
+}
+
+export function computeRankFromProgress(xp: number, rep: number): CareerRankId {
+  let achieved: CareerRankId = 'rookie';
+  for (const r of RANK_ORDER) {
+    const info = RANK_INFO[r];
+    if (xp >= info.minXp && rep >= info.minRep) {
+      achieved = r;
+    }
+  }
+  return achieved;
+}
+
 export function normalizeSaveData(
   parsed: Partial<PlayerSaveData> | null | undefined,
 ): PlayerSaveData {
@@ -122,7 +160,31 @@ export function normalizeSaveData(
   if (parsed.ownedCars) {
     for (const [k, v] of Object.entries(parsed.ownedCars)) {
       if (validCarIds.has(k) && v) {
-        mergedOwned[k] = v;
+        const spec = getCarSpec(k);
+        const defCust = getDefaultCustomization(spec);
+        mergedOwned[k] = {
+          carId: k,
+          customization: {
+            ...defCust,
+            ...(v.customization ?? {}),
+            paintColor:
+              typeof v.customization?.paintColor === 'string' &&
+              /^#[0-9a-fA-F]{6}$/.test(v.customization.paintColor)
+                ? v.customization.paintColor
+                : defCust.paintColor,
+            windowTint: boundNumber(v.customization?.windowTint, 0, 1, defCust.windowTint),
+          },
+          upgrades: {
+            engine: clampUpgradeTier(v.upgrades?.engine),
+            turbo: clampUpgradeTier(v.upgrades?.turbo),
+            tires: clampUpgradeTier(v.upgrades?.tires),
+            suspension: clampUpgradeTier(v.upgrades?.suspension),
+            brakes: clampUpgradeTier(v.upgrades?.brakes),
+            nitro: clampUpgradeTier(v.upgrades?.nitro),
+          },
+          mileageKm: boundNumber(v.mileageKm, 0, 1_000_000, 0),
+          dirtLevel: boundNumber(v.dirtLevel, 0, 1, 0),
+        };
       }
     }
   }
@@ -134,39 +196,72 @@ export function normalizeSaveData(
       ? parsed.activeCarId
       : Object.keys(ownedCars)[0];
 
-  return {
+  const xp = boundNumber(parsed.xp, 0, 5_000_000, 0);
+  const reputation = boundNumber(parsed.reputation, 0, 2_500_000, 0);
+  const rank = computeRankFromProgress(xp, reputation);
+  const fumaShards = boundNumber(parsed.fumaShards, 0, 50_000, base.fumaShards);
+  const totalFumaShardsCollected = Math.max(
+    fumaShards,
+    boundNumber(parsed.totalFumaShardsCollected, 0, 50_000, base.totalFumaShardsCollected),
+  );
+  const racesCompleted = Math.floor(
+    boundNumber(parsed.stats?.racesCompleted, 0, 500_000, 0),
+  );
+  const racesWon = Math.min(
+    racesCompleted,
+    Math.floor(boundNumber(parsed.stats?.racesWon, 0, 500_000, 0)),
+  );
+  const rawDate = parsed.dailyLogin?.lastClaimDate;
+  const cleanClaimDate =
+    typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+      ? rawDate
+      : null;
+
+  const normalized: PlayerSaveData = {
     ...base,
     ...parsed,
+    driverName: sanitizeCleanText(parsed.driverName, 18, 'FUMA_RACER'),
+    driverAge:
+      typeof parsed.driverAge === 'number' && Number.isFinite(parsed.driverAge)
+        ? Math.max(6, Math.min(120, Math.round(parsed.driverAge)))
+        : undefined,
+    onboarded: Boolean(parsed.onboarded),
+    money: boundNumber(parsed.money, 0, 50_000_000, base.money),
+    xp,
+    reputation,
+    rank,
     activeCarId,
     ownedCars,
-    fumaShards:
-      typeof parsed.fumaShards === 'number'
-        ? parsed.fumaShards
-        : base.fumaShards,
-    totalFumaShardsCollected:
-      typeof parsed.totalFumaShardsCollected === 'number'
-        ? parsed.totalFumaShardsCollected
-        : Math.max(base.totalFumaShardsCollected, parsed.fumaShards ?? 0),
-    totalCashEarned:
-      typeof parsed.totalCashEarned === 'number' ? parsed.totalCashEarned : 0,
-    bestNoBrakeDriftSec:
-      typeof parsed.bestNoBrakeDriftSec === 'number'
-        ? parsed.bestNoBrakeDriftSec
-        : 0,
-    bestContinuousPlaySec:
-      typeof parsed.bestContinuousPlaySec === 'number'
-        ? parsed.bestContinuousPlaySec
-        : 0,
+    fumaShards,
+    totalFumaShardsCollected,
+    totalCashEarned: boundNumber(parsed.totalCashEarned, 0, 50_000_000, 0),
+    bestNoBrakeDriftSec: boundNumber(parsed.bestNoBrakeDriftSec, 0, 7200, 0),
+    bestContinuousPlaySec: boundNumber(parsed.bestContinuousPlaySec, 0, 172800, 0),
     claimedQuests: Array.isArray(parsed.claimedQuests)
-      ? parsed.claimedQuests
+      ? parsed.claimedQuests.slice(0, 20)
       : [],
     dailyLogin: {
-      ...base.dailyLogin,
-      ...(parsed.dailyLogin ?? {}),
+      lastClaimDate: cleanClaimDate,
+      streakDay: Math.round(boundNumber(parsed.dailyLogin?.streakDay, 0, 7, 0)),
     },
+    completedEvents: Array.isArray(parsed.completedEvents)
+      ? parsed.completedEvents.slice(0, 100)
+      : [],
     unlockedRegions:
-      parsedRegions.length > 0 ? parsedRegions : base.unlockedRegions,
-    stats: { ...base.stats, ...(parsed.stats ?? {}) },
+      parsedRegions.length > 0 ? parsedRegions.slice(0, 10) : base.unlockedRegions,
+    achievements: Array.isArray(parsed.achievements)
+      ? parsed.achievements.slice(0, 64)
+      : [],
+    stats: {
+      racesCompleted,
+      racesWon,
+      totalDistanceKm: boundNumber(parsed.stats?.totalDistanceKm, 0, 1_000_000, 0),
+      topSpeedKmh: boundNumber(parsed.stats?.topSpeedKmh, 0, 620, 0),
+      totalDriftScore: boundNumber(parsed.stats?.totalDriftScore, 0, 100_000_000, 0),
+    },
+    recentResults: Array.isArray(parsed.recentResults)
+      ? parsed.recentResults.slice(0, 20)
+      : [],
     settings: {
       ...base.settings,
       ...(parsed.settings ?? {}),
@@ -179,31 +274,27 @@ export function normalizeSaveData(
     },
     leaderboard:
       parsed.leaderboard && parsed.leaderboard.length > 0
-        ? parsed.leaderboard
+        ? parsed.leaderboard.slice(0, 30)
         : base.leaderboard,
   };
+
+  normalized.integrityHash = computeSaveIntegrityDigest(normalized);
+  return normalized;
 }
 
 function loadSaveData(): PlayerSaveData {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return createInitialSaveData();
-    const parsed = JSON.parse(raw) as Partial<PlayerSaveData>;
+    const { parsed, tampered } = unsealLocalSaveEnvelope(raw);
+    if (tampered) {
+      localSaveTamperFlag = true;
+      return createInitialSaveData();
+    }
     return normalizeSaveData(parsed);
   } catch {
     return createInitialSaveData();
   }
-}
-
-export function computeRankFromProgress(xp: number, rep: number): CareerRankId {
-  let achieved: CareerRankId = 'rookie';
-  for (const r of RANK_ORDER) {
-    const info = RANK_INFO[r];
-    if (xp >= info.minXp && rep >= info.minRep) {
-      achieved = r;
-    }
-  }
-  return achieved;
 }
 
 export function useGameStore() {
@@ -211,7 +302,7 @@ export function useGameStore() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(save));
+      localStorage.setItem(STORAGE_KEY, sealLocalSaveEnvelope(save));
     } catch {
       // Ignore storage quota errors
     }
@@ -562,7 +653,7 @@ export function useGameStore() {
     const normalized = normalizeSaveData(nextSave);
     setSave(normalized);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+      localStorage.setItem(STORAGE_KEY, sealLocalSaveEnvelope(normalized));
     } catch {
       // Ignore storage quota errors
     }
@@ -571,7 +662,11 @@ export function useGameStore() {
   const resetProgress = useCallback(() => {
     const fresh = createInitialSaveData();
     setSave(fresh);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+    try {
+      localStorage.setItem(STORAGE_KEY, sealLocalSaveEnvelope(fresh));
+    } catch {
+      // Ignore storage quota errors
+    }
   }, []);
 
   const activeCarData: OwnedCarData =

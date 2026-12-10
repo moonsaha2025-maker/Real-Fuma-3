@@ -34,7 +34,68 @@ service cloud.firestore {
 
     function isRecentServerTime(ts) {
       return ts is timestamp
-        && duration.abs(request.time - ts) <= duration.value(10, 's');
+        && (ts == request.time || duration.abs(request.time - ts) <= duration.value(10, 's'));
+    }
+
+    function isValidHttpsOrEmptyUrl(url) {
+      return url is string
+        && url.size() <= 512
+        && (url == '' || url.matches('^https://.*'));
+    }
+
+    function isValidCarId(carId) {
+      return carId is string
+        && carId.size() >= 1
+        && carId.size() <= 64
+        && carId in [
+          'mclaren_760s',
+          'toyota_supra_mk5',
+          'nissan_gtr_r35',
+          'porsche_911_gt3',
+          'ferrari_f9_corsa',
+          'koenigsegg_valkyrie_jesk'
+        ];
+    }
+
+    function isValidRankForProgress(rank, xp, rep) {
+      return (rank == 'rookie')
+        || (rank == 'street' && xp >= 1200 && rep >= 400)
+        || (rank == 'pro' && xp >= 4000 && rep >= 1400)
+        || (rank == 'elite' && xp >= 9500 && rep >= 3200)
+        || (rank == 'legend' && xp >= 20000 && rep >= 7500);
+    }
+
+    function isValidDailyLogin(dl) {
+      return dl is map
+        && dl.keys().hasAll(['lastClaimDate', 'streakDay'])
+        && dl.keys().hasOnly(['lastClaimDate', 'streakDay'])
+        && (dl.lastClaimDate == null || (dl.lastClaimDate is string && dl.lastClaimDate.size() == 10 && dl.lastClaimDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && dl.streakDay is number
+        && dl.streakDay >= 0
+        && dl.streakDay <= 7;
+    }
+
+    function isValidCareerStats(stats) {
+      return stats is map
+        && stats.keys().hasAll([
+          'racesCompleted',
+          'racesWon',
+          'totalDistanceKm',
+          'topSpeedKmh',
+          'totalDriftScore'
+        ])
+        && stats.keys().hasOnly([
+          'racesCompleted',
+          'racesWon',
+          'totalDistanceKm',
+          'topSpeedKmh',
+          'totalDriftScore'
+        ])
+        && stats.racesCompleted is number && stats.racesCompleted >= 0 && stats.racesCompleted <= 500000
+        && stats.racesWon is number && stats.racesWon >= 0 && stats.racesWon <= stats.racesCompleted
+        && stats.totalDistanceKm is number && stats.totalDistanceKm >= 0 && stats.totalDistanceKm <= 1000000
+        && stats.topSpeedKmh is number && stats.topSpeedKmh >= 0 && stats.topSpeedKmh <= 620
+        && stats.totalDriftScore is number && stats.totalDriftScore >= 0 && stats.totalDriftScore <= 100000000;
     }
 
     function isValidAccount(data, userId) {
@@ -46,10 +107,10 @@ service cloud.firestore {
         && data.uid == request.auth.uid
         && data.email is string
         && data.email.size() <= 320
+        && (!('email' in request.auth.token) || data.email == '' || data.email == request.auth.token.email)
         && data.displayName is string
         && data.displayName.size() <= 120
-        && data.photoURL is string
-        && data.photoURL.size() <= 512
+        && isValidHttpsOrEmptyUrl(data.photoURL)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -107,6 +168,7 @@ service cloud.firestore {
           'recentResults',
           'leaderboard',
           'settings',
+          'integrityHash',
           'createdAt',
           'updatedAt'
         ])
@@ -119,35 +181,78 @@ service cloud.firestore {
         && data.driverName.size() <= 18
         && (!('driverAge' in data) || data.driverAge == null || (data.driverAge is number && data.driverAge >= 6 && data.driverAge <= 120))
         && data.onboarded is bool
-        && data.money is number && data.money >= 0
-        && data.fumaShards is number && data.fumaShards >= 0
-        && data.totalFumaShardsCollected is number && data.totalFumaShardsCollected >= 0
-        && data.totalCashEarned is number && data.totalCashEarned >= 0
-        && data.bestNoBrakeDriftSec is number && data.bestNoBrakeDriftSec >= 0
-        && data.bestContinuousPlaySec is number && data.bestContinuousPlaySec >= 0
+        && data.money is number && data.money >= 0 && data.money <= 50000000
+        && data.fumaShards is number && data.fumaShards >= 0 && data.fumaShards <= 50000
+        && data.totalFumaShardsCollected is number && data.totalFumaShardsCollected >= 0 && data.totalFumaShardsCollected <= 50000
+        && data.totalCashEarned is number && data.totalCashEarned >= 0 && data.totalCashEarned <= 50000000
+        && data.bestNoBrakeDriftSec is number && data.bestNoBrakeDriftSec >= 0 && data.bestNoBrakeDriftSec <= 7200
+        && data.bestContinuousPlaySec is number && data.bestContinuousPlaySec >= 0 && data.bestContinuousPlaySec <= 172800
         && data.claimedQuests is list && data.claimedQuests.size() <= 20
         && (data.claimedQuests.size() == 0 || data.claimedQuests[0] is string)
-        && data.dailyLogin is map
-        && data.xp is number && data.xp >= 0
-        && data.reputation is number && data.reputation >= 0
+        && isValidDailyLogin(data.dailyLogin)
+        && data.xp is number && data.xp >= 0 && data.xp <= 5000000
+        && data.reputation is number && data.reputation >= 0 && data.reputation <= 2500000
         && data.rank is string && data.rank in ['rookie', 'street', 'pro', 'elite', 'legend']
-        && data.activeCarId is string && data.activeCarId.size() >= 1 && data.activeCarId.size() <= 64
+        && isValidRankForProgress(data.rank, data.xp, data.reputation)
+        && isValidCarId(data.activeCarId)
         && data.ownedCars is map
         && data.ownedCars.size() >= 1 && data.ownedCars.size() <= 25
+        && data.activeCarId in data.ownedCars
         && data.completedEvents is list && data.completedEvents.size() <= 100
         && (data.completedEvents.size() == 0 || data.completedEvents[0] is string)
-        && data.unlockedRegions is list && data.unlockedRegions.size() <= 10
-        && (data.unlockedRegions.size() == 0 || data.unlockedRegions[0] is string)
+        && data.unlockedRegions is list && data.unlockedRegions.size() >= 1 && data.unlockedRegions.size() <= 10
+        && data.unlockedRegions[0] is string
         && data.achievements is list && data.achievements.size() <= 64
         && (data.achievements.size() == 0 || data.achievements[0] is string)
-        && data.stats is map
+        && isValidCareerStats(data.stats)
         && data.recentResults is list && data.recentResults.size() <= 20
         && (data.recentResults.size() == 0 || data.recentResults[0] is map)
         && data.leaderboard is list && data.leaderboard.size() <= 30
         && (data.leaderboard.size() == 0 || data.leaderboard[0] is map)
         && data.settings is map
+        && (!('integrityHash' in data) || (data.integrityHash is string && data.integrityHash.size() <= 128))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidCareerDelta() {
+      return !('onboarded' in existing())
+        || existing().onboarded != true
+        || (
+          (!('totalCashEarned' in existing()) || !(existing().totalCashEarned is number) || (incoming().totalCashEarned - existing().totalCashEarned) <= 2000000)
+          && (!('totalFumaShardsCollected' in existing()) || !(existing().totalFumaShardsCollected is number) || (incoming().totalFumaShardsCollected - existing().totalFumaShardsCollected) <= 100)
+          && (!('money' in existing()) || !(existing().money is number) || (incoming().money - existing().money) <= 2000000)
+          && (!('fumaShards' in existing()) || !(existing().fumaShards is number) || (incoming().fumaShards - existing().fumaShards) <= 100)
+          && (!('xp' in existing()) || !(existing().xp is number) || (incoming().xp - existing().xp) <= 100000)
+          && (!('reputation' in existing()) || !(existing().reputation is number) || (incoming().reputation - existing().reputation) <= 50000)
+        );
+    }
+
+    function isValidSecurityEvent(data, userId) {
+      return data.keys().hasAll(['uid', 'code', 'severity', 'summary', 'strikes', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'code', 'severity', 'summary', 'strikes', 'createdAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.code is string
+        && data.code in [
+          'SPEED_HACK',
+          'TELEPORT_ANOMALY',
+          'TIME_DILATION',
+          'RACE_SHORTCUT',
+          'SAVE_TAMPER',
+          'OOB_ANOMALY'
+        ]
+        && data.severity is string
+        && data.severity in ['low', 'medium', 'high']
+        && data.summary is string
+        && data.summary.size() >= 1
+        && data.summary.size() <= 180
+        && data.strikes is number
+        && data.strikes >= 1
+        && data.strikes <= 1000
+        && data.createdAt is timestamp;
     }
 
     function isValidOnlineRoom(data, roomId) {
@@ -163,6 +268,7 @@ service cloud.firestore {
           'weather',
           'timeOfDay',
           'maxPlayers',
+          'bannedUids',
           'createdAt',
           'updatedAt'
         ])
@@ -178,6 +284,7 @@ service cloud.firestore {
           'weather',
           'timeOfDay',
           'maxPlayers',
+          'bannedUids',
           'createdAt',
           'updatedAt'
         ])
@@ -194,8 +301,7 @@ service cloud.firestore {
         && data.hostDisplayName is string
         && data.hostDisplayName.size() >= 1
         && data.hostDisplayName.size() <= 80
-        && data.hostPhotoURL is string
-        && data.hostPhotoURL.size() <= 512
+        && isValidHttpsOrEmptyUrl(data.hostPhotoURL)
         && data.isPublic is bool
         && data.status is string
         && data.status in ['open', 'active', 'closed']
@@ -208,6 +314,9 @@ service cloud.firestore {
         && data.maxPlayers is number
         && data.maxPlayers >= 2
         && data.maxPlayers <= 12
+        && data.bannedUids is list
+        && data.bannedUids.size() <= 32
+        && (data.bannedUids.size() == 0 || (data.bannedUids[0] is string && isValidId(data.bannedUids[0])))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -264,6 +373,7 @@ service cloud.firestore {
           'nitroActive',
           'headlightsOn',
           's',
+          'warpAllowed',
           'createdAt',
           'updatedAt'
         ])
@@ -279,39 +389,60 @@ service cloud.firestore {
         && data.googleDisplayName is string
         && data.googleDisplayName.size() >= 1
         && data.googleDisplayName.size() <= 80
-        && data.googlePhotoURL is string
-        && data.googlePhotoURL.size() <= 512
+        && isValidHttpsOrEmptyUrl(data.googlePhotoURL)
         && data.driverName is string
         && data.driverName.size() >= 1
         && data.driverName.size() <= 18
         && data.rank is string
         && data.rank in ['rookie', 'street', 'pro', 'elite', 'legend']
-        && data.carId is string
-        && data.carId.size() >= 1
-        && data.carId.size() <= 64
+        && isValidCarId(data.carId)
         && data.paintColor is string
-        && data.paintColor.size() >= 4
-        && data.paintColor.size() <= 16
+        && data.paintColor.size() == 7
+        && data.paintColor.matches('^#[0-9a-fA-F]{6}$')
         && data.paintFinish is string
         && data.paintFinish in ['gloss', 'metallic', 'matte']
         && data.spoiler is string
         && data.spoiler in ['none', 'lip', 'gt_wing', 'swan_neck']
         && data.bodyKit is string
         && data.bodyKit in ['stock', 'street', 'widebody_gt']
-        && data.x is number && data.x >= -5000 && data.x <= 5000
-        && data.y is number && data.y >= -500 && data.y <= 2000
-        && data.z is number && data.z >= -5000 && data.z <= 5000
+        && data.x is number && data.x >= -960 && data.x <= 960
+        && data.y is number && data.y >= -25 && data.y <= 220
+        && data.z is number && data.z >= -960 && data.z <= 960
         && data.heading is number && data.heading >= -100 && data.heading <= 100
-        && data.vx is number && data.vx >= -300 && data.vx <= 300
-        && data.vz is number && data.vz >= -300 && data.vz <= 300
-        && data.speedKmh is number && data.speedKmh >= 0 && data.speedKmh <= 600
+        && data.vx is number && data.vx >= -165 && data.vx <= 165
+        && data.vz is number && data.vz >= -165 && data.vz <= 165
+        && data.speedKmh is number && data.speedKmh >= 0 && data.speedKmh <= 560
+        && (data.vx * data.vx + data.vz * data.vz) <= 27500
         && data.steerAngle is number && data.steerAngle >= -2 && data.steerAngle <= 2
         && data.braking is bool
         && data.nitroActive is bool
         && data.headlightsOn is bool
         && data.s is number && data.s >= 0 && data.s <= 1
+        && (!('warpAllowed' in data) || data.warpAllowed is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isPlausibleMotionUpdate() {
+      return (request.time.toMillis() - existing().updatedAt.toMillis()) >= 120
+        && (
+          (
+            ('warpAllowed' in incoming())
+            && incoming().warpAllowed == true
+            && incoming().speedKmh <= 25
+            && !('warpAllowed' in existing() && existing().warpAllowed == true)
+          )
+          || (
+            (incoming().x - existing().x) <= 480
+            && (existing().x - incoming().x) <= 480
+            && (incoming().z - existing().z) <= 480
+            && (existing().z - incoming().z) <= 480
+            && (incoming().x - existing().x) * 1000 <= (request.time.toMillis() - existing().updatedAt.toMillis()) * 165 + 45000
+            && (existing().x - incoming().x) * 1000 <= (request.time.toMillis() - existing().updatedAt.toMillis()) * 165 + 45000
+            && (incoming().z - existing().z) * 1000 <= (request.time.toMillis() - existing().updatedAt.toMillis()) * 165 + 45000
+            && (existing().z - incoming().z) * 1000 <= (request.time.toMillis() - existing().updatedAt.toMillis()) * 165 + 45000
+          )
+        );
     }
 
     // Isolated Private Google Account PII
@@ -333,20 +464,38 @@ service cloud.firestore {
         && docId == 'account'
         && isVerifiedOwner(userId)
         && isValidAccount(incoming(), userId)
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
+        && (!('uid' in existing()) || incoming().uid == existing().uid)
+        && (
+          (
+            (!('createdAt' in existing()) || !(existing().createdAt is timestamp))
+            && isRecentServerTime(incoming().createdAt)
+          )
+          || (
+            ('createdAt' in existing())
+            && existing().createdAt is timestamp
+            && incoming().createdAt == existing().createdAt
+          )
+        )
         && isRecentServerTime(incoming().updatedAt)
-        && incoming().diff(existing()).affectedKeys().hasOnly([
+        && incoming().diff(existing()).changedKeys().hasOnly([
           'email',
           'displayName',
           'photoURL',
+          'updatedAt'
+        ])
+        && incoming().diff(existing()).addedKeys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'photoURL',
+          'createdAt',
           'updatedAt'
         ]);
 
       allow delete: if false;
     }
 
-    // Player Cloud Career Save
+    // Player Cloud Career Save with Economic & Rank Anti-Cheat
     match /users/{userId}/saves/{saveId} {
       allow get: if isValidId(userId)
         && saveId == 'career'
@@ -365,10 +514,21 @@ service cloud.firestore {
         && saveId == 'career'
         && isVerifiedOwner(userId)
         && isValidCareerSave(incoming(), userId)
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
+        && (!('uid' in existing()) || incoming().uid == existing().uid)
+        && (
+          (
+            (!('createdAt' in existing()) || !(existing().createdAt is timestamp))
+            && isRecentServerTime(incoming().createdAt)
+          )
+          || (
+            ('createdAt' in existing())
+            && existing().createdAt is timestamp
+            && incoming().createdAt == existing().createdAt
+          )
+        )
         && isRecentServerTime(incoming().updatedAt)
-        && incoming().diff(existing()).affectedKeys().hasOnly([
+        && isValidCareerDelta()
+        && incoming().diff(existing()).changedKeys().hasOnly([
           'driverName',
           'driverAge',
           'onboarded',
@@ -392,6 +552,36 @@ service cloud.firestore {
           'recentResults',
           'leaderboard',
           'settings',
+          'integrityHash',
+          'updatedAt'
+        ])
+        && incoming().diff(existing()).addedKeys().hasOnly([
+          'uid',
+          'driverName',
+          'driverAge',
+          'onboarded',
+          'money',
+          'fumaShards',
+          'totalFumaShardsCollected',
+          'totalCashEarned',
+          'bestNoBrakeDriftSec',
+          'bestContinuousPlaySec',
+          'claimedQuests',
+          'dailyLogin',
+          'xp',
+          'reputation',
+          'rank',
+          'activeCarId',
+          'ownedCars',
+          'completedEvents',
+          'unlockedRegions',
+          'achievements',
+          'stats',
+          'recentResults',
+          'leaderboard',
+          'settings',
+          'integrityHash',
+          'createdAt',
           'updatedAt'
         ]);
 
@@ -400,7 +590,26 @@ service cloud.firestore {
         && isVerifiedOwner(userId);
     }
 
-    // Online Multiplayer Rooms (Verified Google Auth required)
+    // Immutable Per-User Anti-Cheat Security Audit Log
+    match /users/{userId}/security/{eventId} {
+      allow get: if isValidId(userId)
+        && isValidId(eventId)
+        && isVerifiedOwner(userId);
+
+      allow list: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && resource.data.uid == request.auth.uid;
+
+      allow create: if isValidId(userId)
+        && isValidId(eventId)
+        && isVerifiedOwner(userId)
+        && isValidSecurityEvent(incoming(), userId)
+        && isRecentServerTime(incoming().createdAt);
+
+      allow update, delete: if false;
+    }
+
+    // Online Multiplayer Rooms (Verified Google Auth required + Host Ban List)
     match /online_rooms/{roomId} {
       allow get: if isValidId(roomId)
         && roomId.size() >= 4
@@ -416,6 +625,7 @@ service cloud.firestore {
         && isValidOnlineRoom(incoming(), roomId)
         && incoming().hostUid == request.auth.uid
         && incoming().status == 'open'
+        && incoming().bannedUids.size() == 0
         && isRecentServerTime(incoming().createdAt)
         && isRecentServerTime(incoming().updatedAt);
 
@@ -437,6 +647,7 @@ service cloud.firestore {
           'regionId',
           'weather',
           'timeOfDay',
+          'bannedUids',
           'updatedAt'
         ]);
 
@@ -462,7 +673,8 @@ service cloud.firestore {
           && isValidOnlinePlayer(incoming(), roomId, playerId)
           && isRecentServerTime(incoming().createdAt)
           && isRecentServerTime(incoming().updatedAt)
-          && get(/databases/$(database)/documents/online_rooms/$(roomId)).data.status != 'closed';
+          && get(/databases/$(database)/documents/online_rooms/$(roomId)).data.status != 'closed'
+          && !(request.auth.uid in get(/databases/$(database)/documents/online_rooms/$(roomId)).data.bannedUids);
 
         allow update: if isValidId(roomId)
           && isValidId(playerId)
@@ -473,6 +685,7 @@ service cloud.firestore {
           && incoming().roomId == existing().roomId
           && incoming().createdAt == existing().createdAt
           && isRecentServerTime(incoming().updatedAt)
+          && isPlausibleMotionUpdate()
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'googleDisplayName',
             'googlePhotoURL',
@@ -495,8 +708,11 @@ service cloud.firestore {
             'nitroActive',
             'headlightsOn',
             's',
+            'warpAllowed',
             'updatedAt'
-          ]);
+          ])
+          && get(/databases/$(database)/documents/online_rooms/$(roomId)).data.status != 'closed'
+          && !(request.auth.uid in get(/databases/$(database)/documents/online_rooms/$(roomId)).data.bannedUids);
 
         allow delete: if isValidId(roomId)
           && isValidId(playerId)

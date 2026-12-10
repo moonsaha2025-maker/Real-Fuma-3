@@ -25,8 +25,9 @@
         },
         "photoURL": {
           "type": "string",
-          "description": "Google profile avatar URL.",
-          "maxLength": 512
+          "description": "Google profile avatar HTTPS URL.",
+          "maxLength": 512,
+          "pattern": "^(|https://.*)$"
         },
         "createdAt": {
           "type": "string",
@@ -43,7 +44,7 @@
     },
     "PlayerCareerSave": {
       "title": "PlayerCareerSave",
-      "description": "Cloud career progression, garage inventory, quests, daily login streak, and settings for Real Fuma 3.",
+      "description": "Cloud career progression, garage inventory, quests, daily login streak, integrity seal, and settings for REAL FUMA.",
       "type": "object",
       "properties": {
         "uid": {
@@ -69,19 +70,19 @@
         },
         "money": {
           "type": "number",
-          "description": "In-game cash balance."
+          "description": "In-game cash balance (bounded 0..50000000)."
         },
         "fumaShards": {
           "type": "number",
-          "description": "Current Fuma Shards balance."
+          "description": "Current Fuma Shards balance (bounded 0..50000)."
         },
         "totalFumaShardsCollected": {
           "type": "number",
-          "description": "Cumulative Fuma Shards earned."
+          "description": "Cumulative Fuma Shards earned (bounded 0..50000)."
         },
         "totalCashEarned": {
           "type": "number",
-          "description": "Cumulative cash earned."
+          "description": "Cumulative cash earned (bounded 0..50000000)."
         },
         "bestNoBrakeDriftSec": {
           "type": "number",
@@ -97,23 +98,31 @@
         },
         "dailyLogin": {
           "type": "object",
-          "description": "Daily login streak state."
+          "description": "Daily login streak state (lastClaimDate, streakDay)."
         },
         "xp": {
           "type": "number",
-          "description": "Driver career XP."
+          "description": "Driver career XP (bounded 0..5000000)."
         },
         "reputation": {
           "type": "number",
-          "description": "Driver reputation score."
+          "description": "Driver reputation score (bounded 0..2500000)."
         },
         "rank": {
           "type": "string",
           "enum": ["rookie", "street", "pro", "elite", "legend"],
-          "description": "Current career rank tier."
+          "description": "Current career rank tier verified against XP and reputation."
         },
         "activeCarId": {
           "type": "string",
+          "enum": [
+            "mclaren_760s",
+            "toyota_supra_mk5",
+            "nissan_gtr_r35",
+            "porsche_911_gt3",
+            "ferrari_f9_corsa",
+            "koenigsegg_valkyrie_jesk"
+          ],
           "description": "Currently selected car ID.",
           "minLength": 1,
           "maxLength": 64
@@ -149,6 +158,11 @@
         "settings": {
           "type": "object",
           "description": "Graphics, audio, and control preferences."
+        },
+        "integrityHash": {
+          "type": "string",
+          "description": "Optional HMAC/SHA-256 integrity seal verifying save authenticity.",
+          "maxLength": 128
         },
         "createdAt": {
           "type": "string",
@@ -189,6 +203,47 @@
         "updatedAt"
       ]
     },
+    "UserSecurityAuditEvent": {
+      "title": "UserSecurityAuditEvent",
+      "description": "Append-only per-user anti-cheat and tamper detection audit event.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "enum": [
+            "SPEED_HACK",
+            "TELEPORT_ANOMALY",
+            "TIME_DILATION",
+            "RACE_SHORTCUT",
+            "SAVE_TAMPER",
+            "OOB_ANOMALY"
+          ]
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "strikes": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "code", "severity", "summary", "strikes", "createdAt"]
+    },
     "OnlineRoom": {
       "title": "OnlineRoom",
       "description": "Real-time multiplayer session room metadata hosted by a Google-authenticated player.",
@@ -218,7 +273,8 @@
         },
         "hostPhotoURL": {
           "type": "string",
-          "maxLength": 512
+          "maxLength": 512,
+          "pattern": "^(|https://.*)$"
         },
         "isPublic": {
           "type": "boolean"
@@ -242,6 +298,10 @@
         "maxPlayers": {
           "type": "number"
         },
+        "bannedUids": {
+          "type": "array",
+          "description": "Host-moderated UIDs banned from rejoining the room (max 32)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -263,6 +323,7 @@
         "weather",
         "timeOfDay",
         "maxPlayers",
+        "bannedUids",
         "createdAt",
         "updatedAt"
       ]
@@ -291,7 +352,8 @@
         },
         "googlePhotoURL": {
           "type": "string",
-          "maxLength": 512
+          "maxLength": 512,
+          "pattern": "^(|https://.*)$"
         },
         "driverName": {
           "type": "string",
@@ -304,13 +366,22 @@
         },
         "carId": {
           "type": "string",
+          "enum": [
+            "mclaren_760s",
+            "toyota_supra_mk5",
+            "nissan_gtr_r35",
+            "porsche_911_gt3",
+            "ferrari_f9_corsa",
+            "koenigsegg_valkyrie_jesk"
+          ],
           "minLength": 1,
           "maxLength": 64
         },
         "paintColor": {
           "type": "string",
-          "minLength": 4,
-          "maxLength": 16
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
         },
         "paintFinish": {
           "type": "string",
@@ -336,6 +407,7 @@
         "nitroActive": { "type": "boolean" },
         "headlightsOn": { "type": "boolean" },
         "s": { "type": "number" },
+        "warpAllowed": { "type": "boolean" },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -385,19 +457,25 @@
       "schema": {
         "$ref": "#/entities/PlayerCareerSave"
       },
-      "description": "Player cloud save document ('career'), strictly readable and writable only by the verified owner."
+      "description": "Player cloud save document ('career'), strictly readable and writable only by the verified owner with economic anti-cheat guards."
+    },
+    "/users/{userId}/security/{eventId}": {
+      "schema": {
+        "$ref": "#/entities/UserSecurityAuditEvent"
+      },
+      "description": "Append-only anti-cheat and tamper audit log events owned by and readable only by the verified owner."
     },
     "/online_rooms/{roomId}": {
       "schema": {
         "$ref": "#/entities/OnlineRoom"
       },
-      "description": "Public or invite-code multiplayer session rooms hosted by verified Google users."
+      "description": "Public or invite-code multiplayer session rooms hosted by verified Google users with host ban-list moderation."
     },
     "/online_rooms/{roomId}/players/{playerId}": {
       "schema": {
         "$ref": "#/entities/OnlineRoomPlayer"
       },
-      "description": "Live vehicle telemetry and public Google profile identity for each player inside an online room."
+      "description": "Live vehicle telemetry and public Google profile identity for each player inside an online room with kinematics & anti-teleport bounds."
     }
   }
 }

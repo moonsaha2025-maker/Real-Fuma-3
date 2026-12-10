@@ -24,6 +24,7 @@ import {
   TimeOfDay,
   WeatherType,
 } from '../types/game';
+import { AntiCheatMonitor, type SecurityIncident } from './antiCheat';
 import { AtmosphereSystem, createAtmosphereSystem } from './atmosphere';
 import { audioEngine } from './audio';
 import { CarModelRig, createCarModel } from './carModel';
@@ -414,6 +415,8 @@ export class GameEngine {
   private onDirtChange?: (carId: string, dirtLevel: number) => void;
   private onWashComplete?: () => void;
   private onNoBrakeDriftUpdate?: (seconds: number) => void;
+  private onSecurityIncident?: (incident: SecurityIncident) => void;
+  private antiCheat = new AntiCheatMonitor();
   private continuousNoBrakeDriftSec = 0;
   private bestNoBrakeDriftReported = 0;
 
@@ -436,6 +439,7 @@ export class GameEngine {
       onDirtChange?: (carId: string, dirtLevel: number) => void;
       onWashComplete?: () => void;
       onNoBrakeDriftUpdate?: (seconds: number) => void;
+      onSecurityIncident?: (incident: SecurityIncident) => void;
     },
     options?: {
       initiallySuspended?: boolean;
@@ -451,6 +455,10 @@ export class GameEngine {
     this.onDirtChange = callbacks.onDirtChange;
     this.onWashComplete = callbacks.onWashComplete;
     this.onNoBrakeDriftUpdate = callbacks.onNoBrakeDriftUpdate;
+    this.onSecurityIncident = callbacks.onSecurityIncident;
+    this.antiCheat.setIncidentHandler((incident) => {
+      this.onSecurityIncident?.(incident);
+    });
 
     this.isSoftwareGl = detectSoftwareWebGL();
     this.renderer = new THREE.WebGLRenderer({
@@ -1352,11 +1360,13 @@ export class GameEngine {
       nitroActive: this.physics.nitroActive,
       headlightsOn: this.headlightsManual ?? autoHL,
       s: this.physics.trackProgress,
+      warpAllowed: this.antiCheat.consumeOnlineWarpFlag(),
     };
   }
 
   public startFreeRoamAtS(s = DRIVE_SPAWN_S): void {
     audioEngine.init();
+    this.antiCheat.authorizeTransition('spawn');
     this.setShowcaseMode(false);
     this.activeEvent = null;
     this.raceState = 'free_roam';
@@ -1388,6 +1398,7 @@ export class GameEngine {
   }
 
   public fastTravelTo(x: number, z: number): void {
+    this.antiCheat.authorizeTransition('fast_travel');
     this.tireSmoke.clear();
     this.wasDriftSmokeActive = false;
     this.continuousNoBrakeDriftSec = 0;
@@ -1415,6 +1426,8 @@ export class GameEngine {
     timeOverride?: TimeOfDay,
   ): void {
     audioEngine.init();
+    this.antiCheat.authorizeTransition('race_start');
+    this.antiCheat.beginRace(event);
     this.setShowcaseMode(false);
     this.activeEvent = event;
     this.setAtmosphere(
@@ -1459,6 +1472,7 @@ export class GameEngine {
   }
 
   public resetCarToRoad(): void {
+    this.antiCheat.authorizeTransition('reset_road');
     const st = TRACK_STATIONS[this.physics.stationIdx] ?? TRACK_STATIONS[0];
     this.physics = createInitialPhysicsStateAtS(st.s, 0);
     this.lastTrailX = this.physics.x;
@@ -1702,7 +1716,36 @@ export class GameEngine {
       won = position === 1;
     }
 
-    const rewardScale = won ? 1.0 : position === 2 ? 0.55 : 0.3;
+    const driftScore = Math.round(
+      this.physics.totalDriftScore + this.physics.currentDriftPoints,
+    );
+    const topSpeedKmh = Math.round(this.raceTopSpeedKmh);
+    const spec = getCarSpec(this.currentCarData?.carId ?? 'mclaren_760s');
+    const upgrades = this.currentCarData?.upgrades ?? {
+      engine: 0,
+      turbo: 0,
+      tires: 0,
+      suspension: 0,
+      brakes: 0,
+      nitro: 0,
+    };
+    const integrity = this.antiCheat.validateRaceCompletion(
+      this.activeEvent,
+      this.raceElapsedSec,
+      driftScore,
+      topSpeedKmh,
+      spec,
+      upgrades,
+    );
+    const verifiedWon = integrity.verified ? won : false;
+
+    const rewardScale = integrity.verified
+      ? verifiedWon
+        ? 1.0
+        : position === 2
+          ? 0.55
+          : 0.3
+      : 0;
     const summary: RaceResultSummary = {
       eventId: this.activeEvent.id,
       eventTitle: this.activeEvent.title,
@@ -1712,14 +1755,12 @@ export class GameEngine {
       timeSec: this.raceElapsedSec,
       bestLapSec:
         this.bestLapSec < 9000 ? this.bestLapSec : this.raceElapsedSec,
-      driftScore: Math.round(
-        this.physics.totalDriftScore + this.physics.currentDriftPoints,
-      ),
-      topSpeedKmh: Math.round(this.raceTopSpeedKmh),
+      driftScore,
+      topSpeedKmh,
       cashEarned: Math.round(this.activeEvent.rewardCash * rewardScale),
       xpEarned: Math.round(this.activeEvent.rewardXp * rewardScale),
       repEarned: Math.round(this.activeEvent.rewardRep * rewardScale),
-      won,
+      won: verifiedWon,
     };
 
     this.onRaceComplete?.(summary);
@@ -2515,6 +2556,13 @@ export class GameEngine {
       if (propHit.hitstop) {
         this.hitstopTimer = 0.038;
       }
+
+      this.antiCheat.stepMonitor({
+        dt,
+        physics: this.physics,
+        spec,
+        upgrades: this.currentCarData.upgrades,
+      });
     }
 
     if (this.physics.justShifted) {
@@ -2916,6 +2964,7 @@ export class GameEngine {
         );
         if (distCp < 24) {
           audioEngine.playUiClick();
+          this.antiCheat.recordRaceCheckpoint(this.checkpointIdx);
           this.checkpointIdx += 1;
           if (this.checkpointIdx >= cps.length) {
             const lapDur = this.raceElapsedSec - this.lapStartSec;

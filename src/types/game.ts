@@ -279,6 +279,7 @@ export interface PlayerSaveData {
   recentResults: RaceResultSummary[];
   leaderboard: LeaderboardEntry[];
   settings: GameSettings;
+  integrityHash?: string;
 }
 
 export interface LiveTelemetry {
@@ -353,6 +354,7 @@ export interface OnlineRoom {
   weather: WeatherType;
   timeOfDay: TimeOfDay;
   maxPlayers: number;
+  bannedUids: string[];
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -381,6 +383,7 @@ export interface OnlinePlayerState {
   nitroActive: boolean;
   headlightsOn: boolean;
   s: number;
+  warpAllowed?: boolean;
   updatedAtMs: number;
 }
 

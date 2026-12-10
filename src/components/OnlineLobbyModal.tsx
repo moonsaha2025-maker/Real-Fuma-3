@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   ArrowLeft,
+  Ban,
   Check,
   Copy,
   Globe,
@@ -51,6 +52,7 @@ interface OnlineLobbyModalProps {
   onUpdateRoomMeta: (
     patch: Partial<Pick<OnlineRoom, 'weather' | 'timeOfDay' | 'regionId'>>,
   ) => Promise<void>;
+  onKickBanPlayer?: (targetUid: string) => Promise<void>;
   onLaunchOnlineDrive: () => void;
   onBack: () => void;
 }
@@ -115,6 +117,7 @@ export const OnlineLobbyModal: React.FC<OnlineLobbyModalProps> = ({
   onJoinRoom,
   onLeaveRoom,
   onUpdateRoomMeta,
+  onKickBanPlayer,
   onLaunchOnlineDrive,
   onBack,
 }) => {
@@ -431,17 +434,35 @@ export const OnlineLobbyModal: React.FC<OnlineLobbyModalProps> = ({
                         </div>
                       </div>
 
-                      <div className="text-right shrink-0">
-                        <div className="flex items-center justify-end gap-1.5 text-xs font-medium text-slate-200">
-                          <span
-                            className="w-2.5 h-2.5 border border-white/40 inline-block"
-                            style={{ backgroundColor: player.paintColor }}
-                          />
-                          <span>{pSpec.name}</span>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <div className="text-right">
+                          <div className="flex items-center justify-end gap-1.5 text-xs font-medium text-slate-200">
+                            <span
+                              className="w-2.5 h-2.5 border border-white/40 inline-block"
+                              style={{ backgroundColor: player.paintColor }}
+                            />
+                            <span>{pSpec.name}</span>
+                          </div>
+                          <div className="font-mono-num text-[11px] text-emerald-300 tabular-nums mt-0.5">
+                            {Math.round(player.speedKmh)} KMH
+                          </div>
                         </div>
-                        <div className="font-mono-num text-[11px] text-emerald-300 tabular-nums mt-0.5">
-                          {Math.round(player.speedKmh)} KMH
-                        </div>
+
+                        {isHost && !isYou && onKickBanPlayer && (
+                          <button
+                            type="button"
+                            disabled={onlineBusy}
+                            onClick={() => {
+                              audioEngine.playUiClick();
+                              void onKickBanPlayer(player.uid);
+                            }}
+                            title={`Remove and ban ${player.googleDisplayName} from room`}
+                            className="px-2.5 py-2 bg-rose-950/70 hover:bg-rose-600/80 border border-rose-500/40 text-rose-200 hover:text-white text-[10px] font-display font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <Ban className="w-3.5 h-3.5" />
+                            <span>Ban</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   );

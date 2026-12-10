@@ -20,8 +20,26 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { RANK_ORDER } from '../data/cars';
-import type { PlayerSaveData } from '../types/game';
+import {
+  CAR_CATALOG,
+  getDefaultCustomization,
+  getDefaultUpgrades,
+  RANK_INFO,
+  RANK_ORDER,
+} from '../data/cars';
+import {
+  computeSaveIntegrityDigest,
+  sanitizeCleanText,
+  sanitizeHttpsUrl,
+  securityClient,
+  type SecurityIncident,
+} from '../engine/antiCheat';
+import type {
+  CareerRankId,
+  PlayerSaveData,
+  QuestId,
+  RegionId,
+} from '../types/game';
 
 const app = initializeApp(firebaseConfig);
 
@@ -137,25 +155,48 @@ export async function syncPrivateAccountDoc(user: User): Promise<void> {
     const path = `users/${user.uid}/private/account`;
     const ref = doc(db, 'users', user.uid, 'private', 'account');
     let exists = false;
+    let existingData: Record<string, unknown> | null = null;
     try {
       const snap = await getDoc(ref);
       exists = snap.exists();
+      existingData = exists ? (snap.data() as Record<string, unknown>) : null;
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, path);
     }
 
     const email = (user.email ?? '').slice(0, 320);
-    const displayName = (user.displayName ?? 'Driver').slice(0, 120);
-    const photoURL = (user.photoURL ?? '').slice(0, 512);
+    const displayName = sanitizeCleanText(user.displayName, 120, 'Driver');
+    const photoURL = sanitizeHttpsUrl(user.photoURL);
+
+    const hasValidCreatedAt =
+      existingData !== null &&
+      typeof existingData.createdAt === 'object' &&
+      existingData.createdAt !== null &&
+      'toMillis' in existingData.createdAt;
+    const isLegacyAccount =
+      !exists ||
+      !hasValidCreatedAt ||
+      existingData?.uid !== user.uid ||
+      Object.keys(existingData ?? {}).some(
+        (k) =>
+          ![
+            'uid',
+            'email',
+            'displayName',
+            'photoURL',
+            'createdAt',
+            'updatedAt',
+          ].includes(k),
+      );
 
     try {
-      if (!exists) {
+      if (isLegacyAccount) {
         await setDoc(ref, {
           uid: user.uid,
           email,
           displayName,
           photoURL,
-          createdAt: serverTimestamp(),
+          createdAt: hasValidCreatedAt ? existingData?.createdAt : serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       } else {
@@ -190,8 +231,10 @@ export async function signOutGoogle(): Promise<void> {
   await signOut(auth);
 }
 
-function clampNonNegative(n: unknown, fallback = 0): number {
-  return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : fallback;
+function clampBounded(n: unknown, min: number, max: number, fallback = 0): number {
+  return typeof n === 'number' && Number.isFinite(n)
+    ? Math.max(min, Math.min(max, n))
+    : fallback;
 }
 
 function stripUndefined<T>(value: T): T {
@@ -210,59 +253,114 @@ function stripUndefined<T>(value: T): T {
   return value;
 }
 
+function computeVerifiedRank(xp: number, rep: number): CareerRankId {
+  let achieved: CareerRankId = 'rookie';
+  for (const r of RANK_ORDER) {
+    const info = RANK_INFO[r];
+    if (xp >= info.minXp && rep >= info.minRep) {
+      achieved = r;
+    }
+  }
+  return achieved;
+}
+
 function buildCareerSavePayload(
   uid: string,
   save: PlayerSaveData,
+  serverIntegrityHash?: string | null,
 ): Omit<PlayerSaveData, 'driverAge'> & {
   uid: string;
   driverAge: number | null;
 } {
-  const ownedEntries = Object.entries(save.ownedCars ?? {}).slice(0, 25);
+  const validCarIds = new Set(CAR_CATALOG.map((c) => c.id));
+  const ownedEntries = Object.entries(save.ownedCars ?? {})
+    .filter(([k, v]) => validCarIds.has(k) && Boolean(v))
+    .slice(0, 25);
   const boundedOwnedCars: Record<string, PlayerSaveData['ownedCars'][string]> =
     {};
   for (const [k, v] of ownedEntries) {
     if (v) boundedOwnedCars[k] = stripUndefined(v);
   }
+  if (Object.keys(boundedOwnedCars).length === 0) {
+    const starter = CAR_CATALOG[0];
+    boundedOwnedCars[starter.id] = {
+      carId: starter.id,
+      customization: getDefaultCustomization(starter),
+      upgrades: getDefaultUpgrades(),
+      mileageKm: 0,
+      dirtLevel: 0,
+    };
+  }
 
-  const validRank = RANK_ORDER.includes(save.rank) ? save.rank : 'rookie';
+  const fallbackCarId = Object.keys(boundedOwnedCars)[0] || 'mclaren_760s';
+  const activeCarId = boundedOwnedCars[save.activeCarId]
+    ? save.activeCarId
+    : fallbackCarId;
+
+  const xp = clampBounded(save.xp, 0, 5_000_000, 0);
+  const reputation = clampBounded(save.reputation, 0, 2_500_000, 0);
+  const validRank = computeVerifiedRank(xp, reputation);
   const cleanAge =
     typeof save.driverAge === 'number' && Number.isFinite(save.driverAge)
       ? Math.max(6, Math.min(120, Math.round(save.driverAge)))
       : null;
 
+  const money = clampBounded(save.money, 0, 50_000_000, 0);
+  const fumaShards = clampBounded(save.fumaShards, 0, 50_000, 0);
+  const totalFumaShardsCollected = Math.max(
+    fumaShards,
+    clampBounded(save.totalFumaShardsCollected, 0, 50_000, 0),
+  );
+  const totalCashEarned = clampBounded(save.totalCashEarned, 0, 50_000_000, 0);
+  const racesCompleted = Math.floor(clampBounded(save.stats?.racesCompleted, 0, 500_000, 0));
+  const racesWon = Math.min(
+    racesCompleted,
+    Math.floor(clampBounded(save.stats?.racesWon, 0, 500_000, 0)),
+  );
+  const rawDate = save.dailyLogin?.lastClaimDate;
+  const cleanClaimDate =
+    typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+      ? rawDate
+      : null;
+
+  const toStringList = <T extends string = string>(arr: unknown, max: number): T[] =>
+    Array.isArray(arr)
+      ? arr.filter((x): x is T => typeof x === 'string').slice(0, max)
+      : [];
+
+  const unlockedRegions = toStringList<RegionId>(save.unlockedRegions, 10);
+
   return {
     uid,
-    driverName: (save.driverName || 'FUMA_RACER').trim().slice(0, 18) || 'FUMA_RACER',
+    driverName: sanitizeCleanText(save.driverName, 18, 'FUMA_RACER'),
     driverAge: cleanAge,
     onboarded: Boolean(save.onboarded),
-    money: clampNonNegative(save.money, 0),
-    fumaShards: clampNonNegative(save.fumaShards, 0),
-    totalFumaShardsCollected: clampNonNegative(save.totalFumaShardsCollected, 0),
-    totalCashEarned: clampNonNegative(save.totalCashEarned, 0),
-    bestNoBrakeDriftSec: clampNonNegative(save.bestNoBrakeDriftSec, 0),
-    bestContinuousPlaySec: clampNonNegative(save.bestContinuousPlaySec, 0),
-    claimedQuests: Array.isArray(save.claimedQuests)
-      ? save.claimedQuests.slice(0, 20)
-      : [],
+    money,
+    fumaShards,
+    totalFumaShardsCollected,
+    totalCashEarned,
+    bestNoBrakeDriftSec: clampBounded(save.bestNoBrakeDriftSec, 0, 7200, 0),
+    bestContinuousPlaySec: clampBounded(save.bestContinuousPlaySec, 0, 172800, 0),
+    claimedQuests: toStringList<QuestId>(save.claimedQuests, 20),
     dailyLogin: {
-      lastClaimDate: save.dailyLogin?.lastClaimDate ?? null,
-      streakDay: clampNonNegative(save.dailyLogin?.streakDay, 0),
+      lastClaimDate: cleanClaimDate,
+      streakDay: Math.round(clampBounded(save.dailyLogin?.streakDay, 0, 7, 0)),
     },
-    xp: clampNonNegative(save.xp, 0),
-    reputation: clampNonNegative(save.reputation, 0),
+    xp,
+    reputation,
     rank: validRank,
-    activeCarId: (save.activeCarId || Object.keys(boundedOwnedCars)[0] || 'mclaren_765lt').slice(0, 64),
+    activeCarId,
     ownedCars: boundedOwnedCars,
-    completedEvents: Array.isArray(save.completedEvents)
-      ? save.completedEvents.slice(0, 100)
-      : [],
-    unlockedRegions: Array.isArray(save.unlockedRegions)
-      ? save.unlockedRegions.slice(0, 10)
-      : ['sunset_coast'],
-    achievements: Array.isArray(save.achievements)
-      ? save.achievements.slice(0, 64)
-      : [],
-    stats: stripUndefined(save.stats),
+    completedEvents: toStringList(save.completedEvents, 100),
+    unlockedRegions: unlockedRegions.length > 0 ? unlockedRegions : ['sunset_coast'],
+    achievements: toStringList(save.achievements, 64),
+    stats: {
+      racesCompleted,
+      racesWon,
+      totalDistanceKm: clampBounded(save.stats?.totalDistanceKm, 0, 1_000_000, 0),
+      topSpeedKmh: clampBounded(save.stats?.topSpeedKmh, 0, 620, 0),
+      totalDriftScore: clampBounded(save.stats?.totalDriftScore, 0, 100_000_000, 0),
+    },
     recentResults: Array.isArray(save.recentResults)
       ? stripUndefined(save.recentResults.slice(0, 20))
       : [],
@@ -270,8 +368,47 @@ function buildCareerSavePayload(
       ? stripUndefined(save.leaderboard.slice(0, 30))
       : [],
     settings: stripUndefined(save.settings),
+    integrityHash: (
+      serverIntegrityHash ||
+      save.integrityHash ||
+      computeSaveIntegrityDigest(save)
+    ).slice(0, 128),
   };
 }
+
+const REQUIRED_CAREER_KEYS = [
+  'uid',
+  'driverName',
+  'onboarded',
+  'money',
+  'fumaShards',
+  'totalFumaShardsCollected',
+  'totalCashEarned',
+  'bestNoBrakeDriftSec',
+  'bestContinuousPlaySec',
+  'claimedQuests',
+  'dailyLogin',
+  'xp',
+  'reputation',
+  'rank',
+  'activeCarId',
+  'ownedCars',
+  'completedEvents',
+  'unlockedRegions',
+  'achievements',
+  'stats',
+  'recentResults',
+  'leaderboard',
+  'settings',
+  'createdAt',
+  'updatedAt',
+];
+
+const ALLOWED_CAREER_KEYS = new Set([
+  ...REQUIRED_CAREER_KEYS,
+  'driverAge',
+  'integrityHash',
+]);
 
 export async function loadCloudCareerSave(
   uid: string,
@@ -281,11 +418,14 @@ export async function loadCloudCareerSave(
   try {
     const snap = await getDoc(ref);
     if (!snap.exists()) return null;
-    const data = snap.data() as Record<string, unknown>;
+    const raw = snap.data() as Record<string, unknown>;
+    const { uid: _u, createdAt: _c, updatedAt: _up, ...rest } = raw;
+    void _u;
+    void _c;
+    void _up;
     return {
-      ...(data as unknown as Partial<PlayerSaveData>),
-      driverAge:
-        typeof data.driverAge === 'number' ? data.driverAge : undefined,
+      ...(rest as unknown as Partial<PlayerSaveData>),
+      driverAge: typeof raw.driverAge === 'number' ? raw.driverAge : undefined,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
@@ -300,23 +440,45 @@ export async function saveCloudCareerSave(
   const ref = doc(db, 'users', uid, 'saves', 'career');
 
   let exists = false;
+  let existingData: Record<string, unknown> | null = null;
   try {
     const snap = await getDoc(ref);
     exists = snap.exists();
+    existingData = exists ? (snap.data() as Record<string, unknown>) : null;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
 
-  const payload = buildCareerSavePayload(uid, save);
+  let serverSig: string | null = null;
+  try {
+    const token = await auth.currentUser?.getIdToken().catch(() => null);
+    serverSig = await securityClient.requestServerSaveSignature(save, token);
+  } catch {
+    serverSig = null;
+  }
+
+  const payload = buildCareerSavePayload(uid, save, serverSig);
+  const hasValidCreatedAt =
+    existingData !== null &&
+    typeof existingData.createdAt === 'object' &&
+    existingData.createdAt !== null &&
+    'toMillis' in existingData.createdAt;
+  const existingKeys = existingData ? Object.keys(existingData) : [];
+  const hasUnknownKeys = existingKeys.some((k) => !ALLOWED_CAREER_KEYS.has(k));
+  const needsFullOverwrite =
+    !exists ||
+    !hasValidCreatedAt ||
+    existingData?.uid !== uid ||
+    hasUnknownKeys;
 
   try {
-    if (!exists) {
-      const createDoc: Record<string, unknown | FieldValue> = {
+    if (needsFullOverwrite) {
+      const fullDocPayload: Record<string, unknown | FieldValue> = {
         ...payload,
-        createdAt: serverTimestamp(),
+        createdAt: hasValidCreatedAt ? existingData?.createdAt : serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
-      await setDoc(ref, createDoc);
+      await setDoc(ref, fullDocPayload);
     } else {
       const { uid: _omitUid, ...mutableFields } = payload;
       void _omitUid;
@@ -342,5 +504,26 @@ export async function deleteCloudCareerSave(uid: string): Promise<void> {
     await deleteDoc(ref);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function recordSecurityAuditEvent(
+  uid: string,
+  incident: SecurityIncident,
+): Promise<void> {
+  const eventId = `sec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const path = `users/${uid}/security/${eventId}`;
+  const ref = doc(db, 'users', uid, 'security', eventId);
+  try {
+    await setDoc(ref, {
+      uid,
+      code: incident.code,
+      severity: incident.severity,
+      summary: sanitizeCleanText(incident.summary, 180, 'Security protection triggered.'),
+      strikes: Math.max(1, Math.min(1000, Math.round(incident.strikes))),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 }

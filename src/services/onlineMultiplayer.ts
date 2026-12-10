@@ -1,5 +1,6 @@
 import type { User } from 'firebase/auth';
 import {
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -14,6 +15,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { getCarSpec, RANK_ORDER } from '../data/cars';
+import { sanitizeCleanText, sanitizeHttpsUrl } from '../engine/antiCheat';
 import type {
   CarCustomization,
   OnlinePlayerState,
@@ -103,15 +105,17 @@ export function getGooglePublicIdentity(
   cleanDriverName: string;
 } {
   const fallbackFromEmail = user.email ? user.email.split('@')[0] : 'Google Driver';
-  const googleDisplayName =
-    (user.displayName || fallbackFromEmail || 'Google Driver')
-      .trim()
-      .slice(0, 80) || 'Google Driver';
-  const googlePhotoURL = (user.photoURL || '').slice(0, 512);
-  const cleanDriverName =
-    (driverName || googleDisplayName || 'FUMA_RACER')
-      .trim()
-      .slice(0, 18) || 'FUMA_RACER';
+  const googleDisplayName = sanitizeCleanText(
+    user.displayName || fallbackFromEmail || 'Google Driver',
+    80,
+    'Google Driver',
+  );
+  const googlePhotoURL = sanitizeHttpsUrl(user.photoURL);
+  const cleanDriverName = sanitizeCleanText(
+    driverName || googleDisplayName || 'FUMA_RACER',
+    18,
+    'FUMA_RACER',
+  );
 
   return { googleDisplayName, googlePhotoURL, cleanDriverName };
 }
@@ -128,16 +132,28 @@ function mapDocToRoom(data: Record<string, unknown>, id: string): OnlineRoom {
     : 'day';
   const status =
     data.status === 'active' || data.status === 'closed' ? data.status : 'open';
+  const bannedUids = Array.isArray(data.bannedUids)
+    ? data.bannedUids.filter((u): u is string => typeof u === 'string').slice(0, 32)
+    : [];
 
   return {
     roomId: typeof data.roomId === 'string' ? data.roomId : id,
-    name: typeof data.name === 'string' ? data.name : 'Highway Cruise',
+    name: sanitizeCleanText(
+      typeof data.name === 'string' ? data.name : 'Highway Cruise',
+      40,
+      'Highway Cruise',
+    ),
     hostUid: typeof data.hostUid === 'string' ? data.hostUid : '',
-    hostDisplayName:
+    hostDisplayName: sanitizeCleanText(
       typeof data.hostDisplayName === 'string'
         ? data.hostDisplayName
         : 'Google Driver',
-    hostPhotoURL: typeof data.hostPhotoURL === 'string' ? data.hostPhotoURL : '',
+      80,
+      'Google Driver',
+    ),
+    hostPhotoURL: sanitizeHttpsUrl(
+      typeof data.hostPhotoURL === 'string' ? data.hostPhotoURL : '',
+    ),
     isPublic: Boolean(data.isPublic),
     status,
     regionId,
@@ -147,6 +163,7 @@ function mapDocToRoom(data: Record<string, unknown>, id: string): OnlineRoom {
       typeof data.maxPlayers === 'number' && Number.isFinite(data.maxPlayers)
         ? data.maxPlayers
         : 8,
+    bannedUids,
     createdAtMs: timestampToMs(data.createdAt),
     updatedAtMs: timestampToMs(data.updatedAt),
   };
@@ -156,23 +173,36 @@ function mapDocToPlayer(
   data: Record<string, unknown>,
   docId: string,
 ): OnlinePlayerState {
+  const rawCarId = typeof data.carId === 'string' ? data.carId : 'mclaren_760s';
+  const spec = getCarSpec(rawCarId);
+  const rawColor = typeof data.paintColor === 'string' ? data.paintColor : '';
+  const paintColor = /^#[0-9a-fA-F]{6}$/.test(rawColor)
+    ? rawColor
+    : spec.defaultColor;
+
   return {
     uid: typeof data.uid === 'string' ? data.uid : docId,
     roomId: typeof data.roomId === 'string' ? data.roomId : '',
-    googleDisplayName:
+    googleDisplayName: sanitizeCleanText(
       typeof data.googleDisplayName === 'string'
         ? data.googleDisplayName
         : 'Google Driver',
-    googlePhotoURL:
+      80,
+      'Google Driver',
+    ),
+    googlePhotoURL: sanitizeHttpsUrl(
       typeof data.googlePhotoURL === 'string' ? data.googlePhotoURL : '',
-    driverName:
+    ),
+    driverName: sanitizeCleanText(
       typeof data.driverName === 'string' ? data.driverName : 'FUMA_RACER',
+      18,
+      'FUMA_RACER',
+    ),
     rank: RANK_ORDER.includes(data.rank as PlayerSaveData['rank'])
       ? (data.rank as PlayerSaveData['rank'])
       : 'rookie',
-    carId: typeof data.carId === 'string' ? data.carId : 'mclaren_765lt',
-    paintColor:
-      typeof data.paintColor === 'string' ? data.paintColor : '#ef4444',
+    carId: spec.id,
+    paintColor,
     paintFinish: VALID_FINISHES.includes(
       data.paintFinish as CarCustomization['paintFinish'],
     )
@@ -184,18 +214,19 @@ function mapDocToPlayer(
     bodyKit: VALID_BODYKITS.includes(data.bodyKit as CarCustomization['bodyKit'])
       ? (data.bodyKit as CarCustomization['bodyKit'])
       : 'stock',
-    x: typeof data.x === 'number' ? data.x : 0,
-    y: typeof data.y === 'number' ? data.y : 0,
-    z: typeof data.z === 'number' ? data.z : 0,
-    heading: typeof data.heading === 'number' ? data.heading : 0,
-    vx: typeof data.vx === 'number' ? data.vx : 0,
-    vz: typeof data.vz === 'number' ? data.vz : 0,
-    speedKmh: typeof data.speedKmh === 'number' ? data.speedKmh : 0,
-    steerAngle: typeof data.steerAngle === 'number' ? data.steerAngle : 0,
+    x: clamp(typeof data.x === 'number' ? data.x : 0, -960, 960, 0),
+    y: clamp(typeof data.y === 'number' ? data.y : 0, -25, 220, 0),
+    z: clamp(typeof data.z === 'number' ? data.z : 0, -960, 960, 0),
+    heading: clamp(typeof data.heading === 'number' ? data.heading : 0, -100, 100, 0),
+    vx: clamp(typeof data.vx === 'number' ? data.vx : 0, -165, 165, 0),
+    vz: clamp(typeof data.vz === 'number' ? data.vz : 0, -165, 165, 0),
+    speedKmh: clamp(typeof data.speedKmh === 'number' ? data.speedKmh : 0, 0, 560, 0),
+    steerAngle: clamp(typeof data.steerAngle === 'number' ? data.steerAngle : 0, -2, 2, 0),
     braking: Boolean(data.braking),
     nitroActive: Boolean(data.nitroActive),
     headlightsOn: Boolean(data.headlightsOn),
-    s: typeof data.s === 'number' ? data.s : 0,
+    s: clamp(typeof data.s === 'number' ? data.s : 0, 0, 1, 0),
+    warpAllowed: Boolean(data.warpAllowed),
     updatedAtMs: timestampToMs(data.updatedAt),
   };
 }
@@ -342,6 +373,7 @@ export async function createOnlineRoom(params: {
       weather,
       timeOfDay,
       maxPlayers,
+      bannedUids: [],
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -362,6 +394,7 @@ export async function createOnlineRoom(params: {
     weather,
     timeOfDay,
     maxPlayers,
+    bannedUids: [],
     createdAtMs: now,
     updatedAtMs: now,
   };
@@ -425,6 +458,7 @@ export interface PlayerPoseInput {
   nitroActive: boolean;
   headlightsOn: boolean;
   s: number;
+  warpAllowed?: boolean;
 }
 
 function buildPlayerMutableFields(
@@ -441,8 +475,7 @@ function buildPlayerMutableFields(
 
   const paintColor =
     typeof cust?.paintColor === 'string' &&
-    cust.paintColor.length >= 4 &&
-    cust.paintColor.length <= 16
+    /^#[0-9a-fA-F]{6}$/.test(cust.paintColor)
       ? cust.paintColor
       : spec.defaultColor;
   const paintFinish =
@@ -455,6 +488,16 @@ function buildPlayerMutableFields(
     cust && VALID_BODYKITS.includes(cust.bodyKit) ? cust.bodyKit : 'stock';
   const rank = RANK_ORDER.includes(save.rank) ? save.rank : 'rookie';
 
+  // Enforce physical speed magnitude ceiling matching Firestore vector magnitude check
+  let vx = clamp(pose.vx, -162, 162, 0);
+  let vz = clamp(pose.vz, -162, 162, 0);
+  const magSq = vx * vx + vz * vz;
+  if (magSq > 26500) {
+    const scale = Math.sqrt(26500 / magSq);
+    vx *= scale;
+    vz *= scale;
+  }
+
   return {
     googleDisplayName,
     googlePhotoURL,
@@ -465,18 +508,19 @@ function buildPlayerMutableFields(
     paintFinish,
     spoiler,
     bodyKit,
-    x: clamp(pose.x, -4900, 4900, 0),
-    y: clamp(pose.y, -450, 1950, 0),
-    z: clamp(pose.z, -4900, 4900, 0),
+    x: clamp(pose.x, -955, 955, 0),
+    y: clamp(pose.y, -22, 215, 0),
+    z: clamp(pose.z, -955, 955, 0),
     heading: clamp(pose.heading, -90, 90, 0),
-    vx: clamp(pose.vx, -290, 290, 0),
-    vz: clamp(pose.vz, -290, 290, 0),
-    speedKmh: clamp(pose.speedKmh, 0, 599, 0),
+    vx,
+    vz,
+    speedKmh: clamp(pose.speedKmh, 0, 550, 0),
     steerAngle: clamp(pose.steerAngle, -1.9, 1.9, 0),
     braking: Boolean(pose.braking),
     nitroActive: Boolean(pose.nitroActive),
     headlightsOn: Boolean(pose.headlightsOn),
     s: clamp(pose.s, 0, 1, 0),
+    warpAllowed: Boolean(pose.warpAllowed),
   };
 }
 
@@ -577,5 +621,32 @@ export async function leaveOnlineRoom(
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, roomPath);
     }
+  }
+}
+
+export async function kickAndBanPlayer(
+  roomId: string,
+  targetUid: string,
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Authentication required.');
+  const cleanId = normalizeRoomCode(roomId);
+  if (!cleanId || !targetUid || targetUid === user.uid) return;
+
+  const roomPath = `online_rooms/${cleanId}`;
+  try {
+    await updateDoc(doc(db, 'online_rooms', cleanId), {
+      bannedUids: arrayUnion(targetUid),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, roomPath);
+  }
+
+  const playerPath = `online_rooms/${cleanId}/players/${targetUid}`;
+  try {
+    await deleteDoc(doc(db, 'online_rooms', cleanId, 'players', targetUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, playerPath);
   }
 }

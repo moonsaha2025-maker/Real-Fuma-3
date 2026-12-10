@@ -39,11 +39,13 @@ import { getRoadPointAt } from './data/track';
 import { REGIONS } from './data/world';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { audioEngine } from './engine/audio';
+import { securityClient, type SecurityIncident } from './engine/antiCheat';
 import { DRIVE_SPAWN_S, GameEngine } from './engine/GameEngine';
 import {
   auth,
   deleteCloudCareerSave,
   loadCloudCareerSave,
+  recordSecurityAuditEvent,
   saveCloudCareerSave,
   signInWithGoogle,
   signOutGoogle,
@@ -53,6 +55,7 @@ import {
   createOnlineRoom,
   findOnlineRoom,
   joinOnlineRoom,
+  kickAndBanPlayer,
   leaveOnlineRoom,
   publishOnlinePlayerPose,
   subscribePublicRooms,
@@ -60,7 +63,11 @@ import {
   subscribeRoomPlayers,
   updateOnlineRoomMeta,
 } from './services/onlineMultiplayer';
-import { normalizeSaveData, useGameStore } from './state/useGameStore';
+import {
+  consumeLocalSaveTamperFlag,
+  normalizeSaveData,
+  useGameStore,
+} from './state/useGameStore';
 import {
   exitAppFullscreen,
   isFullscreenSupported,
@@ -162,6 +169,9 @@ export default function App() {
   } | null>(null);
   const latestSaveRef = useRef(save);
   latestSaveRef.current = save;
+  const skipNextCloudSaveRef = useRef(false);
+  const authUserRef = useRef<FirebaseUser | null>(null);
+  authUserRef.current = authUser;
   const screenRef = useRef<ScreenState>('loading');
 
   const [screen, setScreen] = useState<ScreenState>('loading');
@@ -194,12 +204,18 @@ export default function App() {
     y: 0,
   });
 
+  const notify = useCallback((msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg(null), 2400);
+  }, []);
+
   const callbacksRef = useRef({
     recordRaceResult,
     addFreeRoamRewards,
     unlockRegion,
     setCarDirtLevel,
     recordNoBrakeDriftSec,
+    notify,
   });
   callbacksRef.current = {
     recordRaceResult,
@@ -207,12 +223,15 @@ export default function App() {
     unlockRegion,
     setCarDirtLevel,
     recordNoBrakeDriftSec,
+    notify,
   };
 
-  const notify = useCallback((msg: string) => {
-    setToastMsg(msg);
-    setTimeout(() => setToastMsg(null), 2400);
-  }, []);
+  useEffect(() => {
+    void securityClient.ensureSession(null);
+    if (consumeLocalSaveTamperFlag()) {
+      notify('Save integrity check failed — restored verified state');
+    }
+  }, [notify]);
 
   const hydrateAccountFromCloud = useCallback(
     async (user: FirebaseUser, showWelcomeToast: boolean) => {
@@ -227,6 +246,13 @@ export default function App() {
           const cloudPartial = await loadCloudCareerSave(user.uid);
           if (cloudPartial && cloudPartial.onboarded) {
             const restored = normalizeSaveData(cloudPartial);
+            const alreadyMigrated =
+              typeof cloudPartial.integrityHash === 'string' &&
+              typeof cloudPartial.totalCashEarned === 'number' &&
+              typeof cloudPartial.totalFumaShardsCollected === 'number';
+            if (alreadyMigrated) {
+              skipNextCloudSaveRef.current = true;
+            }
             replaceSave(restored);
             const restoredCar =
               restored.ownedCars[restored.activeCarId] ??
@@ -292,6 +318,7 @@ export default function App() {
       if (cloudHydratedUidRef.current !== user.uid) {
         void hydrateAccountFromCloud(user, false);
       }
+      void user.getIdToken().then((tok) => securityClient.ensureSession(tok)).catch(() => {});
     });
     return () => unsub();
   }, [hydrateAccountFromCloud]);
@@ -315,6 +342,10 @@ export default function App() {
   useEffect(() => {
     if (!authUser || !save.onboarded) return;
     if (cloudHydratedUidRef.current !== authUser.uid) return;
+    if (skipNextCloudSaveRef.current) {
+      skipNextCloudSaveRef.current = false;
+      return;
+    }
 
     const timer = window.setTimeout(() => {
       setCloudSyncState('syncing');
@@ -451,6 +482,14 @@ export default function App() {
           notify('Online session ended by host');
           return;
         }
+        if (room.bannedUids.includes(authUser.uid)) {
+          setActiveRoomId(null);
+          setActiveRoom(null);
+          setRoomPlayers([]);
+          engineRef.current?.setOnlineSession(null, null);
+          notify('Removed from online session by host');
+          return;
+        }
         setActiveRoom(room);
         engineRef.current?.setOnlineSession(room.roomId, room.name);
         if (screenRef.current === 'playing') {
@@ -518,11 +557,41 @@ export default function App() {
 
       if (!needsPublish) return;
 
+      const dtMs = lastSentAt > 0 ? Math.max(50, now - lastSentAt) : 500;
       publishing = true;
       lastSentAt = now;
       lastX = pose.x;
       lastZ = pose.z;
       lastStateSig = sig;
+
+      const curCar = latestSaveRef.current.ownedCars[latestSaveRef.current.activeCarId];
+      if (isPlaying && curCar) {
+        void authUser
+          .getIdToken()
+          .catch(() => null)
+          .then((token) =>
+            securityClient.verifyTelemetryPulse({
+              idToken: token,
+              carId: curCar.carId,
+              upgrades: curCar.upgrades,
+              x: pose.x,
+              y: pose.y,
+              z: pose.z,
+              vx: pose.vx,
+              vz: pose.vz,
+              speedKmh: pose.speedKmh,
+              dtMs,
+              distMovedM: moved,
+              authorizedWarp: Boolean(pose.warpAllowed),
+            }),
+          )
+          .then((res) => {
+            if (res.verdict === 'flagged') {
+              notify('Anti-Cheat Warning: Anomalous telemetry detected');
+            }
+          })
+          .catch(() => {});
+      }
 
       void publishOnlinePlayerPose(activeRoomId, latestSaveRef.current, pose)
         .catch(() => {})
@@ -532,7 +601,7 @@ export default function App() {
     }, 220);
 
     return () => window.clearInterval(id);
-  }, [authUser, activeRoomId]);
+  }, [authUser, activeRoomId, notify]);
 
   const handleCreateOnlineRoom = useCallback(
     async (params: {
@@ -658,6 +727,23 @@ export default function App() {
     [activeRoomId],
   );
 
+  const handleKickBanPlayer = useCallback(
+    async (targetUid: string) => {
+      if (!activeRoomId) return;
+      setOnlineBusy(true);
+      setOnlineError(null);
+      try {
+        await kickAndBanPlayer(activeRoomId, targetUid);
+        notify('Driver removed and banned from session');
+      } catch {
+        setOnlineError('Could not remove driver from session.');
+      } finally {
+        setOnlineBusy(false);
+      }
+    },
+    [activeRoomId, notify],
+  );
+
   const launchOnlineDrive = useCallback(() => {
     const room = activeRoomRef.current;
     if (!room) return;
@@ -724,8 +810,43 @@ export default function App() {
         {
           onTelemetry: (t) => setTelemetry(t),
           onRaceComplete: (res) => {
-            callbacksRef.current.recordRaceResult(res);
-            setRaceResult(res);
+            void (async () => {
+              const saveSnap = latestSaveRef.current;
+              const raceCar =
+                saveSnap.ownedCars[saveSnap.activeCarId] ??
+                Object.values(saveSnap.ownedCars)[0] ??
+                curCar;
+              const token = await authUserRef.current
+                ?.getIdToken()
+                .catch(() => null);
+              const serverCheck = await securityClient.verifyRaceWithServer({
+                idToken: token,
+                eventId: res.eventId,
+                carId: raceCar.carId,
+                upgrades: raceCar.upgrades,
+                timeSec: res.timeSec,
+                driftScore: res.driftScore,
+                topSpeedKmh: res.topSpeedKmh,
+                checkpointsCompleted:
+                  res.cashEarned > 0 || res.xpEarned > 0 || res.repEarned > 0,
+              });
+              const finalRes: RaceResultSummary = serverCheck.verified
+                ? res
+                : {
+                    ...res,
+                    won: false,
+                    cashEarned: 0,
+                    xpEarned: 0,
+                    repEarned: 0,
+                  };
+              if (!serverCheck.verified) {
+                callbacksRef.current.notify(
+                  'Race rewards withheld by anti-cheat verification',
+                );
+              }
+              callbacksRef.current.recordRaceResult(finalRes);
+              setRaceResult(finalRes);
+            })();
           },
           onFreeRoamReward: (cash, xp, rep, distKm, topSpd, driftPts) => {
             callbacksRef.current.addFreeRoamRewards(
@@ -748,6 +869,13 @@ export default function App() {
           },
           onNoBrakeDriftUpdate: (sec) => {
             callbacksRef.current.recordNoBrakeDriftSec(sec);
+          },
+          onSecurityIncident: (incident: SecurityIncident) => {
+            callbacksRef.current.notify(`Protection Alert: ${incident.summary}`);
+            const signedUser = authUserRef.current;
+            if (signedUser) {
+              void recordSecurityAuditEvent(signedUser.uid, incident).catch(() => {});
+            }
           },
         },
         { initiallySuspended: screenRef.current === 'loading' },
@@ -1220,6 +1348,7 @@ export default function App() {
           onJoinRoom={handleJoinOnlineRoom}
           onLeaveRoom={handleLeaveOnlineRoom}
           onUpdateRoomMeta={handleUpdateOnlineRoomMeta}
+          onKickBanPlayer={handleKickBanPlayer}
           onLaunchOnlineDrive={launchOnlineDrive}
           onBack={enterMainMenu}
         />

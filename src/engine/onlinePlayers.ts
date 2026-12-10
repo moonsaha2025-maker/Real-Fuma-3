@@ -1,10 +1,15 @@
 import * as THREE from 'three';
 import { getCarSpec, getDefaultCustomization } from '../data/cars';
-import { getDriveSurfaceHeight, projectOntoTrack } from '../data/track';
+import { getDriveSurfaceHeight, projectOntoTrack, WORLD_HALF_SIZE } from '../data/track';
 import type { CarCustomization, OnlinePlayerState } from '../types/game';
+import { sanitizeCleanText, sanitizeHttpsUrl } from './antiCheat';
 import { CarModelRig, createCarModel } from './carModel';
 import type { CarHeadlightTarget } from './trafficAndAI';
 import type { VehiclePhysicsState } from './physics';
+
+const MAX_REMOTE_WORLD_COORD = WORLD_HALF_SIZE + 35;
+const MAX_REMOTE_SPEED_KMH = 540;
+const MAX_REMOTE_VEL_MS = 155;
 
 const _worldUp = new THREE.Vector3(0, 1, 0);
 const _roadTan = new THREE.Vector3();
@@ -47,6 +52,7 @@ interface RemotePlayerVisual {
   googlePhotoURL: string;
   driverName: string;
   carName: string;
+  anomalyCount: number;
 }
 
 function wrapAngleDelta(target: number, current: number): number {
@@ -161,15 +167,64 @@ export class OnlinePlayersManager {
       if (!rp.uid || rp.uid === localUid) continue;
       activeUids.add(rp.uid);
 
+      const safeX = THREE.MathUtils.clamp(
+        Number.isFinite(rp.x) ? rp.x : 0,
+        -MAX_REMOTE_WORLD_COORD,
+        MAX_REMOTE_WORLD_COORD,
+      );
+      const safeY = THREE.MathUtils.clamp(
+        Number.isFinite(rp.y) ? rp.y : 0,
+        -22,
+        215,
+      );
+      const safeZ = THREE.MathUtils.clamp(
+        Number.isFinite(rp.z) ? rp.z : 0,
+        -MAX_REMOTE_WORLD_COORD,
+        MAX_REMOTE_WORLD_COORD,
+      );
+      let safeVx = Number.isFinite(rp.vx) ? rp.vx : 0;
+      let safeVz = Number.isFinite(rp.vz) ? rp.vz : 0;
+      const velMag = Math.hypot(safeVx, safeVz);
+      if (velMag > MAX_REMOTE_VEL_MS) {
+        const scale = MAX_REMOTE_VEL_MS / velMag;
+        safeVx *= scale;
+        safeVz *= scale;
+      }
+      const safeSpeedKmh = THREE.MathUtils.clamp(
+        Number.isFinite(rp.speedKmh) ? rp.speedKmh : 0,
+        0,
+        MAX_REMOTE_SPEED_KMH,
+      );
+      const safeHeading = Number.isFinite(rp.heading) ? rp.heading : 0;
+      const safeSteerAngle = THREE.MathUtils.clamp(
+        Number.isFinite(rp.steerAngle) ? rp.steerAngle : 0,
+        -1.2,
+        1.2,
+      );
+      const safeDisplayName = sanitizeCleanText(
+        rp.googleDisplayName,
+        40,
+        'Google Driver',
+      );
+      const safeDriverName = sanitizeCleanText(
+        rp.driverName,
+        18,
+        'FUMA_RACER',
+      );
+      const safePhotoURL = sanitizeHttpsUrl(rp.googlePhotoURL);
+
       const spec = getCarSpec(rp.carId);
-      const carKey = `${spec.id}|${rp.paintColor}|${rp.paintFinish}|${rp.spoiler}|${rp.bodyKit}`;
-      const labelKey = `${rp.googleDisplayName}|${rp.driverName}|${spec.id}`;
+      const safePaintColor = /^#[0-9a-fA-F]{6}$/.test(rp.paintColor ?? '')
+        ? rp.paintColor
+        : spec.defaultColor;
+      const carKey = `${spec.id}|${safePaintColor}|${rp.paintFinish}|${rp.spoiler}|${rp.bodyKit}`;
+      const labelKey = `${safeDisplayName}|${safeDriverName}|${spec.id}`;
       const existing = this.players.get(rp.uid);
 
       if (!existing) {
         const cust: CarCustomization = {
           ...getDefaultCustomization(spec),
-          paintColor: rp.paintColor || spec.defaultColor,
+          paintColor: safePaintColor,
           paintFinish: rp.paintFinish,
           spoiler: rp.spoiler,
           bodyKit: rp.bodyKit,
@@ -181,8 +236,8 @@ export class OnlinePlayersManager {
         this.group.add(rig.root);
 
         const tex = buildNameplateTexture(
-          rp.googleDisplayName,
-          rp.driverName,
+          safeDisplayName,
+          safeDriverName,
           spec.name,
         );
         const mat = new THREE.SpriteMaterial({
@@ -196,8 +251,8 @@ export class OnlinePlayersManager {
         sprite.scale.set(4.1, 1.15, 1);
         rig.root.add(sprite);
 
-        rig.root.position.set(rp.x, rp.y, rp.z);
-        rig.root.rotation.y = rp.heading;
+        rig.root.position.set(safeX, safeY, safeZ);
+        rig.root.rotation.y = safeHeading;
 
         this.players.set(rp.uid, {
           uid: rp.uid,
@@ -207,30 +262,31 @@ export class OnlinePlayersManager {
           nameSprite: sprite,
           nameTexture: tex,
           nameMaterial: mat,
-          x: rp.x,
-          y: rp.y,
-          z: rp.z,
-          heading: rp.heading,
-          speedKmh: rp.speedKmh,
-          steerAngle: rp.steerAngle,
+          x: safeX,
+          y: safeY,
+          z: safeZ,
+          heading: safeHeading,
+          speedKmh: safeSpeedKmh,
+          steerAngle: safeSteerAngle,
           braking: rp.braking,
           nitroActive: rp.nitroActive,
           headlightsOn: rp.headlightsOn,
-          targetX: rp.x,
-          targetY: rp.y,
-          targetZ: rp.z,
-          targetHeading: rp.heading,
-          targetVx: rp.vx,
-          targetVz: rp.vz,
-          targetSpeedKmh: rp.speedKmh,
-          targetSteerAngle: rp.steerAngle,
+          targetX: safeX,
+          targetY: safeY,
+          targetZ: safeZ,
+          targetHeading: safeHeading,
+          targetVx: safeVx,
+          targetVz: safeVz,
+          targetSpeedKmh: safeSpeedKmh,
+          targetSteerAngle: safeSteerAngle,
           packetReceivedAtMs: now,
           lastServerUpdateMs: rp.updatedAtMs,
           lastChangedLocalMs: now,
-          googleDisplayName: rp.googleDisplayName,
-          googlePhotoURL: rp.googlePhotoURL,
-          driverName: rp.driverName,
+          googleDisplayName: safeDisplayName,
+          googlePhotoURL: safePhotoURL,
+          driverName: safeDriverName,
           carName: spec.name,
+          anomalyCount: 0,
         });
         continue;
       }
@@ -243,7 +299,7 @@ export class OnlinePlayersManager {
 
         const cust: CarCustomization = {
           ...getDefaultCustomization(spec),
-          paintColor: rp.paintColor || spec.defaultColor,
+          paintColor: safePaintColor,
           paintFinish: rp.paintFinish,
           spoiler: rp.spoiler,
           bodyKit: rp.bodyKit,
@@ -262,8 +318,8 @@ export class OnlinePlayersManager {
       // Rebuild Google nameplate texture only if display name, driver handle, or car changed
       if (existing.labelKey !== labelKey) {
         const newTex = buildNameplateTexture(
-          rp.googleDisplayName,
-          rp.driverName,
+          safeDisplayName,
+          safeDriverName,
           spec.name,
         );
         existing.nameMaterial.map = newTex;
@@ -271,41 +327,48 @@ export class OnlinePlayersManager {
         existing.nameTexture.dispose();
         existing.nameTexture = newTex;
         existing.labelKey = labelKey;
-        existing.googleDisplayName = rp.googleDisplayName;
-        existing.driverName = rp.driverName;
+        existing.googleDisplayName = safeDisplayName;
+        existing.driverName = safeDriverName;
         existing.carName = spec.name;
       }
 
+      const packetJumpDist = Math.hypot(safeX - existing.targetX, safeZ - existing.targetZ);
       const changed =
         rp.updatedAtMs !== existing.lastServerUpdateMs ||
-        Math.abs(rp.x - existing.targetX) > 0.05 ||
-        Math.abs(rp.z - existing.targetZ) > 0.05;
+        Math.abs(safeX - existing.targetX) > 0.05 ||
+        Math.abs(safeZ - existing.targetZ) > 0.05;
       if (changed) {
+        const elapsedPacketSec = Math.max(0.15, (now - existing.packetReceivedAtMs) / 1000);
+        if (!rp.warpAllowed && packetJumpDist > Math.max(110, MAX_REMOTE_VEL_MS * elapsedPacketSec * 1.35)) {
+          existing.anomalyCount = Math.min(20, existing.anomalyCount + 1);
+        } else {
+          existing.anomalyCount = Math.max(0, existing.anomalyCount - 0.25);
+        }
         existing.lastChangedLocalMs = now;
         existing.lastServerUpdateMs = rp.updatedAtMs;
         existing.packetReceivedAtMs = now;
       }
 
       // Snap if remote player teleported or fast-traveled across the world (> 75m)
-      if (Math.hypot(rp.x - existing.x, rp.z - existing.z) > 75) {
-        existing.x = rp.x;
-        existing.y = rp.y;
-        existing.z = rp.z;
-        existing.heading = rp.heading;
+      if (Math.hypot(safeX - existing.x, safeZ - existing.z) > 75) {
+        existing.x = safeX;
+        existing.y = safeY;
+        existing.z = safeZ;
+        existing.heading = safeHeading;
       }
 
-      existing.targetX = rp.x;
-      existing.targetY = rp.y;
-      existing.targetZ = rp.z;
-      existing.targetHeading = rp.heading;
-      existing.targetVx = rp.vx;
-      existing.targetVz = rp.vz;
-      existing.targetSpeedKmh = rp.speedKmh;
-      existing.targetSteerAngle = rp.steerAngle;
+      existing.targetX = safeX;
+      existing.targetY = safeY;
+      existing.targetZ = safeZ;
+      existing.targetHeading = safeHeading;
+      existing.targetVx = safeVx;
+      existing.targetVz = safeVz;
+      existing.targetSpeedKmh = safeSpeedKmh;
+      existing.targetSteerAngle = safeSteerAngle;
       existing.braking = rp.braking;
       existing.nitroActive = rp.nitroActive;
       existing.headlightsOn = rp.headlightsOn;
-      existing.googlePhotoURL = rp.googlePhotoURL;
+      existing.googlePhotoURL = safePhotoURL;
     }
 
     // Remove players who left the room cleanly
@@ -337,10 +400,18 @@ export class OnlinePlayersManager {
         continue;
       }
 
-      // Dead-reckoning prediction capped at 0.45s
+      // Dead-reckoning prediction capped at 0.45s & bounded to world peninsula
       const packetAgeSec = Math.min(0.45, Math.max(0, (now - p.packetReceivedAtMs) / 1000));
-      const predX = p.targetX + p.targetVx * packetAgeSec;
-      const predZ = p.targetZ + p.targetVz * packetAgeSec;
+      const predX = THREE.MathUtils.clamp(
+        p.targetX + p.targetVx * packetAgeSec,
+        -MAX_REMOTE_WORLD_COORD,
+        MAX_REMOTE_WORLD_COORD,
+      );
+      const predZ = THREE.MathUtils.clamp(
+        p.targetZ + p.targetVz * packetAgeSec,
+        -MAX_REMOTE_WORLD_COORD,
+        MAX_REMOTE_WORLD_COORD,
+      );
 
       const posLerp = 1 - Math.exp(-9.5 * dt);
       p.x += (predX - p.x) * posLerp;
@@ -399,19 +470,28 @@ export class OnlinePlayersManager {
           ? THREE.MathUtils.clamp(1 - (distToPlayer - 240) / 140, 0.15, 1)
           : 1;
 
-      // Gentle elastic side-by-side bump with local player (prevents clipping without launching cars)
-      if (distToPlayer < 2.95 && distToPlayer > 0.05) {
+      // Gentle elastic side-by-side bump with local player; ghost anomalous or stale packets
+      const packetFresh = now - p.packetReceivedAtMs < 2500;
+      const remoteSpeedOk =
+        Math.hypot(p.targetVx, p.targetVz) <= MAX_REMOTE_VEL_MS &&
+        p.anomalyCount < 3;
+      if (
+        packetFresh &&
+        remoteSpeedOk &&
+        distToPlayer < 2.95 &&
+        distToPlayer > 0.05
+      ) {
         const nx = (player.x - p.x) / distToPlayer;
         const nz = (player.z - p.z) / distToPlayer;
-        const overlap = 2.95 - distToPlayer;
-        player.x += nx * overlap * 0.48;
-        player.z += nz * overlap * 0.48;
+        const overlap = Math.min(1.25, 2.95 - distToPlayer);
+        player.x += nx * overlap * 0.45;
+        player.z += nz * overlap * 0.45;
 
         const relVx = player.vx - p.targetVx;
         const relVz = player.vz - p.targetVz;
         const approach = relVx * nx + relVz * nz;
         if (approach < -1.5 && this.bumpCooldown <= 0) {
-          const push = Math.min(10, -approach * 0.55);
+          const push = Math.min(8.5, -approach * 0.5);
           player.vx += nx * push;
           player.vz += nz * push;
           player.lastCollisionNx = nx;
