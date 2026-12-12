@@ -392,14 +392,20 @@ export class AntiCheatMonitor {
 
 class SecurityClientBridge {
   private sessionId = '';
+  private sessionHasToken = false;
   private sessionInitPromise: Promise<void> | null = null;
   private lastTelemetryVerifyMs = 0;
 
   public async ensureSession(idToken?: string | null): Promise<string> {
-    if (this.sessionId) return this.sessionId;
+    const hasToken = Boolean(idToken);
+    if (this.sessionId && (!hasToken || this.sessionHasToken)) {
+      return this.sessionId;
+    }
     if (this.sessionInitPromise) {
       await this.sessionInitPromise;
-      return this.sessionId;
+      if (this.sessionId && (!hasToken || this.sessionHasToken)) {
+        return this.sessionId;
+      }
     }
     this.sessionInitPromise = (async () => {
       try {
@@ -418,6 +424,7 @@ class SecurityClientBridge {
           const data = (await resp.json()) as { ok?: boolean; sessionId?: string };
           if (data.ok && data.sessionId) {
             this.sessionId = data.sessionId;
+            this.sessionHasToken = hasToken;
           }
         }
       } catch {

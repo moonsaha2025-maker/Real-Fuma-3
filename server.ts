@@ -69,6 +69,12 @@ const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
 const WORLD_BOUND = 960;
+const DEFAULT_LAUNCH_AT_ISO = '2026-12-16T00:00:00.000Z';
+const LAUNCH_AT_ISO = (process.env.LAUNCH_AT_ISO || DEFAULT_LAUNCH_AT_ISO).trim();
+const parsedLaunchAtMs = Date.parse(LAUNCH_AT_ISO);
+const LAUNCH_AT_MS = Number.isFinite(parsedLaunchAtMs)
+  ? parsedLaunchAtMs
+  : Date.parse(DEFAULT_LAUNCH_AT_ISO);
 
 // Ephemeral CSPRNG fallback guarantees zero hardcoded secret literals
 const RUNTIME_HMAC_SECRET =
@@ -324,6 +330,22 @@ function isOriginPermitted(req: Request): boolean {
   return false;
 }
 
+function buildLaunchStatusPayload() {
+  const serverNowMs = Date.now();
+  const isLaunched = serverNowMs >= LAUNCH_AT_MS;
+  const remainingMs = Math.max(0, LAUNCH_AT_MS - serverNowMs);
+
+  return {
+    ok: true,
+    serverNowMs,
+    launchAtMs: LAUNCH_AT_MS,
+    launchAtIso: new Date(LAUNCH_AT_MS).toISOString(),
+    remainingMs,
+    isLaunched,
+    canPlay: isLaunched,
+  };
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
@@ -395,6 +417,19 @@ async function startServer() {
     }
 
     next();
+  });
+
+  app.get('/api/launch/status', (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const limitCheck = checkRateLimit(`launch-status:${ip}`, 120, 60000);
+    if (!limitCheck.allowed) {
+      res.setHeader('Retry-After', String(limitCheck.retryAfterSec));
+      res.status(429).json({ ok: false, error: 'Rate limit exceeded. Slow down.' });
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(buildLaunchStatusPayload());
   });
 
   app.get('/api/security/status', (_req: Request, res: Response) => {
@@ -511,6 +546,15 @@ async function startServer() {
   });
 
   app.post('/api/security/verify-race', (req: Request, res: Response) => {
+    if (Date.now() < LAUNCH_AT_MS) {
+      res.status(403).json({
+        ok: false,
+        verified: false,
+        reason: 'PRE_LAUNCH_LOCKED',
+        error: 'Gameplay is locked until December 16, 2026.',
+      });
+      return;
+    }
     const body = (req.body ?? {}) as Record<string, unknown>;
     const eventId = typeof body.eventId === 'string' ? body.eventId : '';
     const specRule = CANONICAL_EVENTS[eventId];

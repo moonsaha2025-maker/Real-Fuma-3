@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CareerHub } from './components/CareerHub';
 import { GameHUD } from './components/GameHUD';
 import { GarageDealership } from './components/GarageDealership';
+import { LaunchLockScreen } from './components/LaunchLockScreen';
 import { LoadingScreen } from './components/LoadingScreen';
 import { MainMenu } from './components/MainMenu';
 import { OnboardingModal } from './components/OnboardingModal';
@@ -51,6 +52,10 @@ import {
   signOutGoogle,
   syncPrivateAccountDoc,
 } from './services/firebase';
+import {
+  DEFAULT_LAUNCH_AT_MS,
+  fetchLaunchStatus,
+} from './services/launchGate';
 import {
   createOnlineRoom,
   findOnlineRoom,
@@ -176,6 +181,18 @@ export default function App() {
 
   const [screen, setScreen] = useState<ScreenState>('loading');
   screenRef.current = screen;
+  const [launchAtMs, setLaunchAtMs] = useState<number>(DEFAULT_LAUNCH_AT_MS);
+  const [serverOffsetMs, setServerOffsetMs] = useState<number>(0);
+  const [isLaunched, setIsLaunched] = useState<boolean>(false);
+  const isLaunchedRef = useRef(false);
+  isLaunchedRef.current = isLaunched;
+  const isGameLocked = !isLaunched;
+  const showLaunchGate = isGameLocked && screen !== 'loading';
+  const isGameLockedRef = useRef(isGameLocked);
+  isGameLockedRef.current = isGameLocked;
+  const showLaunchGateRef = useRef(showLaunchGate);
+  showLaunchGateRef.current = showLaunchGate;
+
   const [paused, setPaused] = useState(false);
   const [photoMode, setPhotoMode] = useState(false);
   const [showWorldMap, setShowWorldMap] = useState(false);
@@ -209,6 +226,23 @@ export default function App() {
     setTimeout(() => setToastMsg(null), 2400);
   }, []);
 
+  const refreshLaunchStatus = useCallback(async () => {
+    const prevLaunched = isLaunchedRef.current;
+    const snap = await fetchLaunchStatus();
+    setLaunchAtMs(snap.launchAtMs);
+    setServerOffsetMs(snap.serverOffsetMs);
+    setIsLaunched(snap.isLaunched);
+    if (!prevLaunched && snap.isLaunched) {
+      engineRef.current?.setPaused(false);
+      if (screenRef.current !== 'loading') {
+        engineRef.current?.setRenderSuspended(false);
+        engineRef.current?.setShowcaseMode(true);
+      }
+      notify('Real Fuma 3 is now unlocked for everyone!');
+    }
+    return snap;
+  }, [notify]);
+
   const callbacksRef = useRef({
     recordRaceResult,
     addFreeRoamRewards,
@@ -228,10 +262,11 @@ export default function App() {
 
   useEffect(() => {
     void securityClient.ensureSession(null);
+    void refreshLaunchStatus();
     if (consumeLocalSaveTamperFlag()) {
       notify('Save integrity check failed — restored verified state');
     }
-  }, [notify]);
+  }, [notify, refreshLaunchStatus]);
 
   const hydrateAccountFromCloud = useCallback(
     async (user: FirebaseUser, showWelcomeToast: boolean) => {
@@ -361,6 +396,7 @@ export default function App() {
     ok: boolean;
     error?: string;
     displayName?: string;
+    user?: FirebaseUser;
   }> => {
     setAuthBusy(true);
     try {
@@ -370,6 +406,7 @@ export default function App() {
       return {
         ok: true,
         displayName: user.displayName ?? undefined,
+        user,
       };
     } catch (err) {
       const code =
@@ -779,6 +816,9 @@ export default function App() {
 
   useEffect(() => {
     const id = window.setInterval(() => {
+      if (showLaunchGateRef.current || screenRef.current === 'loading') {
+        return;
+      }
       setSessionPlaySec((prev) => {
         const next = prev + 1;
         if (next % 5 === 0 || next === 10800) {
@@ -878,7 +918,7 @@ export default function App() {
             }
           },
         },
-        { initiallySuspended: screenRef.current === 'loading' },
+        { initiallySuspended: screenRef.current === 'loading' || showLaunchGateRef.current },
       );
       engine.setShowcaseRightOffset(screenRef.current === 'main_menu');
       engineRef.current = engine;
@@ -901,10 +941,12 @@ export default function App() {
 
   useEffect(() => {
     engineRef.current?.setShowcaseRightOffset(screen === 'main_menu');
-    if (screen !== 'loading') {
-      engineRef.current?.setRenderSuspended(false);
+    const shouldSuspend = screen === 'loading' || showLaunchGate;
+    engineRef.current?.setRenderSuspended(shouldSuspend);
+    if (showLaunchGate) {
+      engineRef.current?.setPaused(true);
     }
-  }, [screen]);
+  }, [screen, showLaunchGate]);
 
   useEffect(() => {
     const unlockAudio = () => {
@@ -953,7 +995,7 @@ export default function App() {
       ) {
         return;
       }
-      if (screen === 'onboarding') return;
+      if (showLaunchGateRef.current || screen === 'onboarding') return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -1105,6 +1147,9 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (showLaunchGateRef.current || screen === 'loading') {
+        return;
+      }
       if (e.code === 'Escape') {
         if (showPauseQuests) {
           setShowPauseQuests(false);
@@ -1218,7 +1263,7 @@ export default function App() {
       />
 
       {toastMsg && (
-        <div className="fixed top-5 left-1/2 -translate-x-1/2 z-50 bg-rose-600 text-white font-display text-xs tracking-widest uppercase px-5 py-2 shadow-xl">
+        <div className="fixed top-5 left-1/2 -translate-x-1/2 z-[60] bg-rose-600 text-white font-display text-xs tracking-widest uppercase px-5 py-2 shadow-xl">
           {toastMsg}
         </div>
       )}
@@ -1227,17 +1272,32 @@ export default function App() {
         <LoadingScreen
           radioStation={save.settings.radioStation}
           onWarmup={() => {
-            engineRef.current?.setRenderSuspended(false);
+            if (!isGameLockedRef.current) {
+              engineRef.current?.setRenderSuspended(false);
+            }
           }}
           onReady={() => {
-            engineRef.current?.setRenderSuspended(false);
-            engineRef.current?.setShowcaseMode(true);
+            if (!isGameLockedRef.current) {
+              engineRef.current?.setRenderSuspended(false);
+              engineRef.current?.setShowcaseMode(true);
+            }
             setScreen(save.onboarded ? 'main_menu' : 'onboarding');
           }}
         />
       )}
 
-      {screen === 'onboarding' && (
+      {showLaunchGate && (
+        <LaunchLockScreen
+          launchAtMs={launchAtMs}
+          serverOffsetMs={serverOffsetMs}
+          isLaunched={isLaunched}
+          onTimerReachedZero={() => {
+            void refreshLaunchStatus();
+          }}
+        />
+      )}
+
+      {!showLaunchGate && screen === 'onboarding' && (
         <OnboardingModal
           initialName={save.driverName}
           authUser={authUser}
@@ -1258,7 +1318,7 @@ export default function App() {
         />
       )}
 
-      {screen === 'main_menu' && (
+      {!showLaunchGate && screen === 'main_menu' && (
         <MainMenu
           save={save}
           activeCar={activeCarData}
@@ -1303,9 +1363,10 @@ export default function App() {
         />
       )}
 
-      {(screen === 'garage' ||
-        screen === 'dealership' ||
-        screen === 'customization') && (
+      {!showLaunchGate &&
+        (screen === 'garage' ||
+          screen === 'dealership' ||
+          screen === 'customization') && (
         <GarageDealership
           initialTab={screen}
           save={save}
@@ -1324,7 +1385,7 @@ export default function App() {
         />
       )}
 
-      {screen === 'career' && (
+      {!showLaunchGate && screen === 'career' && (
         <CareerHub
           save={save}
           onBack={enterMainMenu}
@@ -1332,7 +1393,7 @@ export default function App() {
         />
       )}
 
-      {screen === 'online' && (
+      {!showLaunchGate && screen === 'online' && (
         <OnlineLobbyModal
           save={save}
           activeCar={activeCarData}
@@ -1354,7 +1415,7 @@ export default function App() {
         />
       )}
 
-      {screen === 'quick_race' && (
+      {!showLaunchGate && screen === 'quick_race' && (
         <QuickRaceModal
           onBack={enterMainMenu}
           onStartRace={(evt, w, t) => startRaceEvent(evt, w, t)}
@@ -1366,7 +1427,7 @@ export default function App() {
         />
       )}
 
-      {screen === 'settings' && (
+      {!showLaunchGate && screen === 'settings' && (
         <SettingsModal
           settings={save.settings}
           isFullscreen={isFullscreen}
@@ -1387,7 +1448,7 @@ export default function App() {
         />
       )}
 
-      {screen === 'profile' && (
+      {!showLaunchGate && screen === 'profile' && (
         <ProfileModal
           save={save}
           authUser={authUser}
@@ -1409,7 +1470,11 @@ export default function App() {
         />
       )}
 
-      {screen === 'playing' && !paused && !photoMode && !raceResult && (
+      {!showLaunchGate &&
+        screen === 'playing' &&
+        !paused &&
+        !photoMode &&
+        !raceResult && (
         <GameHUD
           telemetry={telemetry}
           settings={save.settings}
@@ -1432,7 +1497,7 @@ export default function App() {
         />
       )}
 
-      {isPhotoActive && (
+      {!showLaunchGate && isPhotoActive && (
         <PhotoModeOverlay
           carName={getCarSpec(activeCarData.carId).name}
           regionName={telemetry.regionName}
@@ -1450,7 +1515,11 @@ export default function App() {
         />
       )}
 
-      {screen === 'playing' && paused && !photoMode && !raceResult && (
+      {!showLaunchGate &&
+        screen === 'playing' &&
+        paused &&
+        !photoMode &&
+        !raceResult && (
         <PauseModal
           weather={telemetry.weather}
           timeOfDay={telemetry.timeOfDay}
@@ -1511,7 +1580,7 @@ export default function App() {
         />
       )}
 
-      {screen === 'playing' && raceResult && (
+      {!showLaunchGate && screen === 'playing' && raceResult && (
         <RaceResultsModal
           result={raceResult}
           onRetry={() => {
@@ -1528,7 +1597,7 @@ export default function App() {
         />
       )}
 
-      {showWorldMap && (
+      {!showLaunchGate && showWorldMap && (
         <WorldMapModal
           save={save}
           playerX={telemetry.playerX}
@@ -1550,7 +1619,7 @@ export default function App() {
           onLaunchEvent={(evt) => startRaceEvent(evt)}
         />
       )}
-      {showPauseQuests && (
+      {!showLaunchGate && showPauseQuests && (
         <QuestsModal
           save={save}
           sessionPlaySec={sessionPlaySec}

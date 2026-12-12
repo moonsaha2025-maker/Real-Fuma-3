@@ -33,11 +33,7 @@ service cloud.firestore {
     }
 
     function isRecentServerTime(ts) {
-      return ts is timestamp
-        && (
-          ts == request.time
-          || (ts <= request.time + duration.value(10, 's') && ts >= request.time - duration.value(10, 's'))
-        );
+      return ts is timestamp && ts == request.time;
     }
 
     function isValidHttpsOrEmptyUrl(url) {
@@ -200,7 +196,7 @@ service cloud.firestore {
         && isValidCarId(data.activeCarId)
         && data.ownedCars is map
         && data.ownedCars.size() >= 1 && data.ownedCars.size() <= 25
-        && data.activeCarId in data.ownedCars
+        && data.ownedCars.keys().hasAny([data.activeCarId])
         && data.completedEvents is list && data.completedEvents.size() <= 100
         && (data.completedEvents.size() == 0 || data.completedEvents[0] is string)
         && data.unlockedRegions is list && data.unlockedRegions.size() >= 1 && data.unlockedRegions.size() <= 10
@@ -222,12 +218,12 @@ service cloud.firestore {
       return !('onboarded' in existing())
         || existing().onboarded != true
         || (
-          (!('totalCashEarned' in existing()) || !(existing().totalCashEarned is number) || (incoming().totalCashEarned - existing().totalCashEarned) <= 2000000)
-          && (!('totalFumaShardsCollected' in existing()) || !(existing().totalFumaShardsCollected is number) || (incoming().totalFumaShardsCollected - existing().totalFumaShardsCollected) <= 100)
-          && (!('money' in existing()) || !(existing().money is number) || (incoming().money - existing().money) <= 2000000)
-          && (!('fumaShards' in existing()) || !(existing().fumaShards is number) || (incoming().fumaShards - existing().fumaShards) <= 100)
-          && (!('xp' in existing()) || !(existing().xp is number) || (incoming().xp - existing().xp) <= 100000)
-          && (!('reputation' in existing()) || !(existing().reputation is number) || (incoming().reputation - existing().reputation) <= 50000)
+          (!('totalCashEarned' in existing()) || !(existing().totalCashEarned is number) || (incoming().totalCashEarned - existing().totalCashEarned) <= 10000000)
+          && (!('totalFumaShardsCollected' in existing()) || !(existing().totalFumaShardsCollected is number) || (incoming().totalFumaShardsCollected - existing().totalFumaShardsCollected) <= 500)
+          && (!('money' in existing()) || !(existing().money is number) || (incoming().money - existing().money) <= 10000000)
+          && (!('fumaShards' in existing()) || !(existing().fumaShards is number) || (incoming().fumaShards - existing().fumaShards) <= 500)
+          && (!('xp' in existing()) || !(existing().xp is number) || (incoming().xp - existing().xp) <= 500000)
+          && (!('reputation' in existing()) || !(existing().reputation is number) || (incoming().reputation - existing().reputation) <= 250000)
         );
     }
 

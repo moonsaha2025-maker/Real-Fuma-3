@@ -510,8 +510,31 @@ export async function saveCloudCareerSave(
       await updateDoc(ref, updateDocPayload);
     }
   } catch (error) {
+    const missingFromPayload = REQUIRED_CAREER_KEYS.filter(
+      (k) => k !== 'createdAt' && k !== 'updatedAt' && !(k in payload),
+    );
+    const diag = [
+      `op=${needsFullOverwrite ? 'setDoc' : 'updateDoc'}`,
+      `exists=${exists}`,
+      `validCreated=${hasValidCreatedAt}`,
+      `uidMatch=${existingData?.uid === uid}`,
+      `unknownKeys=${existingKeys.filter((k) => !ALLOWED_CAREER_KEYS.has(k)).join(',') || 'none'}`,
+      `missingPayload=${missingFromPayload.join(',') || 'none'}`,
+      `activeInOwned=${Boolean(payload.ownedCars?.[payload.activeCarId])}`,
+      `cars=${Object.keys(payload.ownedCars).length}`,
+      `regions=${payload.unlockedRegions.length}`,
+      `rank=${payload.rank}`,
+      `xp=${payload.xp}`,
+      `rep=${payload.reputation}`,
+      `races=${payload.stats.racesWon}/${payload.stats.racesCompleted}`,
+      `exOnboard=${String(existingData?.onboarded)}`,
+      `exMoney=${String(existingData?.money)}->${payload.money}`,
+      `exShards=${String(existingData?.fumaShards)}->${payload.fumaShards}`,
+      `exXp=${String(existingData?.xp)}->${payload.xp}`,
+    ].join(';');
+    const baseMsg = error instanceof Error ? error.message : String(error);
     handleFirestoreError(
-      error,
+      new Error(`${baseMsg} [${diag}]`),
       exists ? OperationType.UPDATE : OperationType.CREATE,
       path,
     );
