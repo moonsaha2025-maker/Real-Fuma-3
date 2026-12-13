@@ -18,7 +18,7 @@ const CARD_CHAMFER_CLIP =
 const STRIPED_TEXTURE =
   'repeating-linear-gradient(125deg, rgba(255,255,255,0.045) 0px, rgba(255,255,255,0.045) 2px, transparent 2px, transparent 16px)';
 
-const EMBLEM_SRC = '/assets/aistudio/Neon_Red_Ghost_Emblem_7ea8b422.png';
+const EMBLEM_SRC = '/assets/aistudio/Real_Fuma_3_Racing_Emblem_1f1ab697.png';
 
 export const LaunchLockScreen: React.FC<LaunchLockScreenProps> = ({
   launchAtMs,
@@ -106,7 +106,7 @@ export const LaunchLockScreen: React.FC<LaunchLockScreenProps> = ({
               alt="Real Fuma 3 Emblem"
               draggable={false}
               onError={() => setLogoFailed(true)}
-              className="w-10 h-10 object-contain shrink-0"
+              className="h-9 sm:h-11 w-auto max-w-[140px] sm:max-w-[175px] object-contain shrink-0"
             />
           ) : (
             <div className="w-10 h-10 bg-rose-600/20 border border-rose-500/40 flex items-center justify-center font-display italic font-bold text-rose-400">

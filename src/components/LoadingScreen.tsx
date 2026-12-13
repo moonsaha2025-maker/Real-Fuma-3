@@ -8,7 +8,7 @@ interface LoadingScreenProps {
   onReady: () => void;
 }
 
-const LOADING_LOGO_SRC = '/assets/aistudio/Neon_Red_Ghost_Emblem_7ea8b422.png';
+const LOADING_LOGO_SRC = '/assets/aistudio/Real_Fuma_3_Racing_Emblem_1f1ab697.png';
 const STUDIO_PHASE_MS = 2650;
 const WARMUP_MS = 6400;
 const TOTAL_LOADING_MS = 7000;
@@ -68,10 +68,10 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({
       {/* Subtle studio / emblem ambient radial glow */}
       <div
         aria-hidden="true"
-        className={`pointer-events-none absolute w-[28rem] h-[28rem] sm:w-[36rem] sm:h-[36rem] rounded-full transition-opacity duration-500 ${
+        className={`pointer-events-none absolute rounded-full transition-opacity duration-500 ${
           phase === 'logo'
-            ? 'real-fuma-loading-aura bg-[radial-gradient(circle_at_center,rgba(220,38,38,0.28)_0%,rgba(127,29,29,0.08)_44%,transparent_72%)]'
-            : 'opacity-40 bg-[radial-gradient(circle_at_center,rgba(220,38,38,0.14)_0%,rgba(15,17,22,0.05)_50%,transparent_74%)]'
+            ? 'w-[28rem] h-[16rem] sm:w-[44rem] sm:h-[22rem] real-fuma-loading-aura bg-[radial-gradient(ellipse_at_center,rgba(220,38,38,0.28)_0%,rgba(127,29,29,0.08)_46%,transparent_74%)]'
+            : 'w-[28rem] h-[28rem] sm:w-[36rem] sm:h-[36rem] opacity-40 bg-[radial-gradient(circle_at_center,rgba(220,38,38,0.14)_0%,rgba(15,17,22,0.05)_50%,transparent_74%)]'
         }`}
       />
 
@@ -88,7 +88,7 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({
         </div>
       )}
 
-      {/* Phase 2: Neon emblem logo (preloaded silently during Phase 1) */}
+      {/* Phase 2: Real Fuma 3 emblem logo (preloaded silently during Phase 1) */}
       <div
         aria-hidden={phase !== 'logo'}
         className={`flex items-center justify-center ${
@@ -101,7 +101,7 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({
           <img
             ref={imgRef}
             src={LOADING_LOGO_SRC}
-            alt="Real Fuma Racing emblem"
+            alt="Real Fuma 3 Racing emblem"
             referrerPolicy="no-referrer"
             decoding="async"
             fetchPriority="high"
@@ -111,12 +111,12 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({
               setImgFailed(true);
               setLogoDecoded(true);
             }}
-            className="w-64 h-64 sm:w-80 sm:h-80 md:w-96 md:h-96 object-contain pointer-events-none"
+            className="w-[290px] sm:w-[460px] md:w-[580px] max-w-[90vw] h-auto object-contain drop-shadow-[0_0_32px_rgba(220,38,38,0.28)] pointer-events-none"
           />
         ) : (
-          <div className="w-56 h-56 sm:w-72 sm:h-72 rounded-full bg-gradient-to-br from-red-950/60 via-black to-red-900/30 border border-red-500/30 flex items-center justify-center shadow-[0_0_60px_rgba(220,38,38,0.35)]">
+          <div className="px-8 py-5 bg-gradient-to-br from-red-950/60 via-black to-red-900/30 border border-red-500/30 flex items-center justify-center shadow-[0_0_60px_rgba(220,38,38,0.35)]">
             <span className="font-display italic font-bold text-5xl tracking-wider text-red-500">
-              RF
+              RF3
             </span>
           </div>
         )}
